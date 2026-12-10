@@ -606,16 +606,83 @@
 }
 
 /* ── FLIR EO/IR Targeting Turret & Thermal Camera System ──────────────────── */
+.flir-control-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-bottom: 6px;
+  flex-wrap: wrap;
+}
+
+.flir-mode-group,
+.flir-zoom-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 5px;
+  background: #171a1f;
+  border: 1px solid rgba(45, 40, 35, 0.25);
+  box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.45);
+}
+
+.flir-chip-btn {
+  appearance: none;
+  border: 1px solid transparent;
+  background: transparent;
+  color: #9ca3af;
+  font-family: ui-monospace, Menlo, Consolas, monospace;
+  font-size: 8.5px;
+  font-weight: 800;
+  letter-spacing: 0.05em;
+  padding: 3px 5.5px;
+  border-radius: 3.5px;
+  cursor: pointer;
+  line-height: 1;
+  transition: background-color 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+
+.flir-chip-btn:hover {
+  color: #f8fafc;
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.flir-chip-btn:active {
+  transform: translateY(1px);
+}
+
+.flir-chip-btn.is-active {
+  background: linear-gradient(180deg, #d95b26 0%, #b54315 100%);
+  color: #ffffff;
+  border-color: rgba(255, 180, 140, 0.35);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.28), 0 1px 3px rgba(0, 0, 0, 0.4);
+}
+
+.flir-chip-btn.flir-zoom-chip.is-zoom-active {
+  background: linear-gradient(180deg, #1f332c 0%, #13221d 100%);
+  color: #5eead4;
+  border-color: rgba(94, 234, 212, 0.42);
+  box-shadow: inset 0 1px 0 rgba(94, 234, 212, 0.2);
+}
+
 .flir-viewport {
   position: relative;
   border-radius: 6px;
-  border: 1px solid rgba(255, 255, 255, 0.12);
+  border: 1px solid #0e1116;
+  background: #080b0f;
   overflow: hidden;
   display: flex;
   align-items: center;
   justify-content: center;
   user-select: none;
-  transition: background-color 0.25s ease, height 0.25s ease;
+}
+
+.flir-bezel {
+  box-shadow:
+    inset 0 2px 10px rgba(0, 0, 0, 0.72),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.08),
+    0 1px 0 rgba(255, 255, 255, 0.65);
 }
 
 .flir-viewport::before {
@@ -623,24 +690,12 @@
   position: absolute;
   inset: 0;
   pointer-events: none;
-  background: radial-gradient(circle at center, transparent 40%, rgba(0, 0, 0, 0.45) 100%);
-  z-index: 4;
+  background: linear-gradient(135deg, rgba(255, 255, 255, 0.05) 0%, transparent 32%, transparent 100%);
+  z-index: 7;
 }
 
 .flir-viewport::after {
-  content: '';
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  background: repeating-linear-gradient(
-    0deg,
-    rgba(0, 0, 0, 0.15) 0px,
-    rgba(0, 0, 0, 0.15) 1px,
-    transparent 1px,
-    transparent 3px
-  );
-  z-index: 5;
-  opacity: 0.65;
+  content: none;
 }
 
 @keyframes flir-heat-pulse {
