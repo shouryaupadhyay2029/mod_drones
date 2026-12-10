@@ -158,16 +158,16 @@ export function TopBar({
   const scTitle =
     scenarioId === 'dense_air_picture'
       ? 'MULTI-THREAT AIRSPACE (13 TARGETS)'
-      : scenarioId === 'ridge_runner'
+      : scenarioId === 'ridge_runner' || scenarioId === 'live:ridge_runner'
         ? 'RIDGE RUNNER'
-        : scenarioId === 'city_edge_night'
+        : scenarioId === 'city_edge_night' || scenarioId === 'live:city_edge_night'
           ? 'CITY EDGE NIGHT'
           : scenarioId === 'sandbox'
             ? 'SANDBOX'
             : scenarioId?.startsWith('proc:v1:')
               ? `PROCEDURAL SWARM (${(scenarioId.split(':')[2] || 'OPERATOR').toUpperCase()})`
-              : scenarioId === 'dawn_intrusion'
-                ? 'DAWN INTRUSION (BASELINE 3)'
+              : scenarioId === 'dawn_intrusion' || scenarioId === 'live:dawn_intrusion'
+                ? 'DAWN INTRUSION'
                 : 'MULTI-THREAT AIRSPACE';
 
   const envStr = environment

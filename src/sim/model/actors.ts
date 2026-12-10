@@ -35,6 +35,20 @@ export type ActorBehaviour =
       elapsedSec: number;
     }
   | {
+      type: 'ingress_curved_arc';
+      waypoints: Vec3[];
+      waypointIndex: number;
+      targetPos?: Vec3;
+      headingDeg: number;
+      weaveAmplitudeDeg: number;
+      weavePhaseRad: number;
+      cruiseAltM: number;
+      popupAltM: number;
+      diveAltM: number;
+      maxTurnRateDegPerSec: number;
+      elapsedSec: number;
+    }
+  | {
       type: 'orbit_recon';
       orbitRadiusM: number;
       orbitAltM: number;
@@ -105,6 +119,7 @@ export function createActor(
   } else if (
     behaviour.type === 'ingress_evasive' ||
     behaviour.type === 'ingress_flank' ||
+    behaviour.type === 'ingress_curved_arc' ||
     behaviour.type === 'orbit_recon' ||
     behaviour.type === 'decoy_feint'
   ) {
@@ -306,6 +321,70 @@ export function updateActorBehaviour(
       const altErr = desiredAlt - actor.pos.z;
       const maxVz = isTerminal ? 12 : 4;
       const vz = Math.max(-maxVz, Math.min(maxVz, altErr * 1.15));
+      const horizSpeed = Math.sqrt(Math.max(4, effectiveSpeed * effectiveSpeed - vz * vz));
+      const hRad = b.headingDeg * DEG_TO_RAD;
+
+      actor.vel = {
+        x: horizSpeed * dSin(hRad),
+        y: horizSpeed * dCos(hRad),
+        z: vz,
+      };
+      actor.pos.x += actor.vel.x * dt;
+      actor.pos.y += actor.vel.y * dt;
+      actor.pos.z = Math.max(12, actor.pos.z + actor.vel.z * dt);
+      break;
+    }
+
+    case 'ingress_curved_arc': {
+      const b = actor.behaviour;
+      const assetPos = b.targetPos ?? vec3(0, 0, b.diveAltM);
+      const dist2D = vDist2D(actor.pos, vec3(0, 0, 0));
+
+      if (dist2D <= 25) {
+        actor.state = 'impacted';
+        actor.vel = vec3(0, 0, 0);
+        if (actor.classId === 'decoy_drone' || actor.role === 'decoy') {
+          onDecoyImpact?.(actor);
+        } else {
+          onAssetHit(actor);
+        }
+        return;
+      }
+
+      b.elapsedSec += dt;
+
+      // Advance smoothly through curved intermediate waypoints before terminal commit
+      while (b.waypointIndex < b.waypoints.length) {
+        const wp = b.waypoints[b.waypointIndex]!;
+        if (vDist2D(actor.pos, wp) <= 340 || dist2D <= 1050) {
+          b.waypointIndex += 1;
+        } else {
+          break;
+        }
+      }
+
+      const inFinalLeg = b.waypointIndex >= b.waypoints.length;
+      const activeTarget = inFinalLeg ? assetPos : b.waypoints[b.waypointIndex]!;
+      const baseBearing = bearingDeg(actor.pos, activeTarget);
+      const weaveScale = inFinalLeg && dist2D < 600 ? Math.max(0.06, dist2D / 600) : 0.65;
+      const weaveOffset =
+        dSin(b.elapsedSec * 0.62 + b.weavePhaseRad) * b.weaveAmplitudeDeg * weaveScale;
+      const desiredHeading = (baseBearing + weaveOffset + 360) % 360;
+
+      const isTerminal = inFinalLeg && dist2D < 950;
+      const turnRate = isTerminal ? b.maxTurnRateDegPerSec * 1.55 : b.maxTurnRateDegPerSec;
+      b.headingDeg = steerHeadingDeg(b.headingDeg, desiredHeading, turnRate * dt);
+
+      const effectiveSpeed = isTerminal ? actor.speed * 1.2 : actor.speed;
+      // Mid-course altitude pop-up or nap-of-the-earth contour before terminal dive
+      const desiredAlt = isTerminal
+        ? Math.max(b.diveAltM, b.diveAltM + (dist2D / 950) * (b.cruiseAltM - b.diveAltM))
+        : b.waypointIndex === 1
+          ? b.popupAltM + dSin(b.elapsedSec * 0.5 + b.weavePhaseRad) * 8
+          : b.cruiseAltM + dCos(b.elapsedSec * 0.45 + b.weavePhaseRad) * 9;
+      const altErr = desiredAlt - actor.pos.z;
+      const maxVz = isTerminal ? 12.5 : 5.5;
+      const vz = Math.max(-maxVz, Math.min(maxVz, altErr * 1.25));
       const horizSpeed = Math.sqrt(Math.max(4, effectiveSpeed * effectiveSpeed - vz * vz));
       const hRad = b.headingDeg * DEG_TO_RAD;
 

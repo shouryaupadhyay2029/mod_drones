@@ -12,8 +12,12 @@ export interface RadarScopeProps {
 }
 
 function getEnvBadge(scenarioId?: string, terrainKind?: string): string {
-  if (scenarioId === 'ridge_runner' || terrainKind === 'hilly') return 'RIDGE MASKING';
-  if (scenarioId === 'city_edge_night' || terrainKind === 'urban') return 'URBAN CLUTTER';
+  if (scenarioId === 'ridge_runner' || scenarioId === 'live:ridge_runner' || terrainKind === 'hilly') {
+    return 'RIDGE MASKING';
+  }
+  if (scenarioId === 'city_edge_night' || scenarioId === 'live:city_edge_night' || terrainKind === 'urban') {
+    return 'URBAN CLUTTER';
+  }
   if (scenarioId === 'dense_air_picture' || scenarioId?.includes('swarm')) return 'AIRBASE SECTOR';
   return 'RURAL SECTOR';
 }

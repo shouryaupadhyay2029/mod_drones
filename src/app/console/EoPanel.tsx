@@ -24,12 +24,37 @@ const SENSOR_MODES: Array<{ id: FlirPalette; label: string; title: string }> = [
   { id: 'nvg', label: 'NVG', title: 'Gen-3 P43 Phosphor Night Vision' },
 ];
 
-const ZOOM_STEPS: Array<{ val: ZoomLevel; fov: string; label: string }> = [
-  { val: 1.0, fov: 'WFOV', label: '1X' },
-  { val: 2.5, fov: 'MFOV', label: '2.5X' },
-  { val: 5.0, fov: 'NFOV', label: '5X' },
-  { val: 8.0, fov: 'DFOV', label: '8X' },
+const ZOOM_STEPS: Array<{ val: ZoomLevel; fov: string; fovDeg: string; label: string }> = [
+  { val: 1.0, fov: 'WFOV', fovDeg: '18.4°', label: '1X' },
+  { val: 2.5, fov: 'MFOV', fovDeg: '7.4°', label: '2.5X' },
+  { val: 5.0, fov: 'NFOV', fovDeg: '3.7°', label: '5X' },
+  { val: 8.0, fov: 'DFOV', fovDeg: '2.3°', label: '8X' },
 ];
+
+function computeRadiometricSpotTempC(
+  airframe: string,
+  rangeM: number,
+  timeOfDay: TimeOfDay,
+  weather: string
+): { spotC: number; bgC: number } {
+  const bgC = timeOfDay === 'night' ? 13.4 : timeOfDay === 'dusk' ? 17.8 : 23.6;
+  const peakMap: Record<string, number> = {
+    decoy_drone: 318.0,
+    fixed_wing_recon: 164.5,
+    fixed_wing: 164.5,
+    fpv_kamikaze: 94.8,
+    fpv_fiber: 91.2,
+    commercial_quad: 54.6,
+    multirotor: 54.6,
+    bird: 38.9,
+    clutter: 21.4,
+  };
+  const intrinsic = peakMap[airframe] ?? 52.0;
+  const beta = weather === 'fog' ? 0.00028 : weather === 'rain' ? 0.00032 : weather === 'haze' ? 0.00014 : 0.000065;
+  const trans = Math.exp(-beta * Math.max(150, rangeM));
+  const spotC = bgC + (intrinsic - bgC) * Math.max(0.28, trans);
+  return { spotC, bgC };
+}
 
 export function inferThreatAirframe(
   track?: TraineeTrack | null,
@@ -179,6 +204,7 @@ export function EoPanel({
   const effectiveHint: string = inferThreatAirframe(track, eo.hint);
 
   const fovMeta = ZOOM_STEPS.find((z) => z.val === zoom) ?? ZOOM_STEPS[0]!;
+  const { spotC, bgC } = computeRadiometricSpotTempC(effectiveHint, effectiveRange, timeOfDay, weather);
   const isClosingIn = closingRate < -2;
   const ttiSeconds =
     isClosingIn && Math.abs(closingRate) > 1
@@ -368,9 +394,9 @@ export function EoPanel({
           </text>
         </g>
 
-        {/* 3. Right-Edge Radiometric Thermal Scale Bar (IR Modes Only) */}
+        {/* 3. Right-Edge Radiometric Thermal Scale Bar & Live Spot-Meter (IR Modes Only) */}
         {(activePalette === 'whot' || activePalette === 'bhot' || activePalette === 'iron') && (
-          <g opacity="0.85">
+          <g opacity="0.88">
             <rect
               x={width - 14 * fs}
               y={cy - 26 * fs}
@@ -383,12 +409,13 @@ export function EoPanel({
             <text
               x={width - 16 * fs}
               y={cy - 21 * fs}
-              fill={subtleInk}
+              fill={hudInk}
               fontSize={5.8 * fs}
               fontFamily="ui-monospace, monospace"
+              fontWeight="bold"
               textAnchor="end"
             >
-              120°C
+              {isTracking ? `+${spotC.toFixed(1)}°C` : '+120°C'}
             </text>
             <text
               x={width - 16 * fs}
@@ -398,7 +425,7 @@ export function EoPanel({
               fontFamily="ui-monospace, monospace"
               textAnchor="end"
             >
-              15°C
+              {`+${bgC.toFixed(0)}°C`}
             </text>
           </g>
         )}
@@ -505,9 +532,9 @@ export function EoPanel({
           {eo.state.toUpperCase()} · {isLocked ? 'LRF ACTIVE' : 'STBY'}
         </text>
 
-        {/* Top-Right: Zoom & Atmosphere */}
+        {/* Top-Right: Zoom, Angular FOV & Atmosphere */}
         <text x={width - 10 * fs} y={18 * fs} fill={hudInk} fontSize={7.2 * fs} fontFamily="ui-monospace, monospace" textAnchor="end" fontWeight="bold">
-          MAG {zoom.toFixed(1)}X
+          {`MAG ${zoom.toFixed(1)}X · FOV ${fovMeta.fovDeg}`}
         </text>
         <text x={width - 10 * fs} y={27 * fs} fill={subtleInk} fontSize={6.3 * fs} fontFamily="ui-monospace, monospace" textAnchor="end">
           {weather.toUpperCase()} · {timeOfDay.toUpperCase()}

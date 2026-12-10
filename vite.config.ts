@@ -8,10 +8,9 @@ export default defineConfig({
     VitePWA({
       strategies: 'generateSW',
       registerType: 'autoUpdate',
-      injectRegister: 'script',
+      injectRegister: null,
       devOptions: {
-        enabled: true,
-        type: 'module',
+        enabled: false,
       },
       manifestFilename: 'manifest.json',
       includeAssets: [
@@ -64,6 +63,9 @@ export default defineConfig({
         ],
       },
       workbox: {
+        skipWaiting: true,
+        clientsClaim: true,
+        cleanupOutdatedCaches: true,
         maximumFileSizeToCacheInBytes: 3 * 1024 * 1024,
         globPatterns: ['**/*.{js,css,html,ico,webp,svg,woff2}', 'vajra-*.png'],
         globIgnores: ['**/contact-library/**', '**/textures/**'],

@@ -39,7 +39,6 @@ interface PrimPoly {
   tempC: number;
   albedo: number;
   rgb?: [number, number, number];
-  strokeWidth?: number;
   glow?: number;
 }
 
@@ -51,6 +50,7 @@ interface PrimSphere {
   albedo: number;
   rgb?: [number, number, number];
   glow?: number;
+  softPlume?: boolean;
 }
 
 interface PrimRotor {
@@ -64,7 +64,7 @@ interface PrimRotor {
 
 type Primitive3D = PrimSegment | PrimPoly | PrimSphere | PrimRotor;
 
-// Fast deterministic PRNG for real-time optical noise & rain particles (UI-only, zero sim impact)
+// Fast deterministic PRNG for real-time optical textures & sensor noise (UI-only, zero sim impact)
 function mulberry32(seed: number): () => number {
   let a = seed >>> 0;
   return () => {
@@ -75,114 +75,164 @@ function mulberry32(seed: number): () => number {
   };
 }
 
-/**
- * Maps physical surface temperature (ambient ~18°C to flare ~340°C) or optical albedo
- * into calibrated sensor RGB for each military imaging channel.
- */
-function sampleRadiometricColor(
-  palette: FlirPalette,
-  tempC: number,
-  albedo: number,
-  ambientC: number,
-  shade: number,
-  transmittance: number,
-  timeOfDay: TimeOfDay,
-  rgbHint?: [number, number, number]
-): [number, number, number] {
-  // Normalized thermal excess above ambient (0 = cold sky/ambient, 1 = blazing hot motor/exhaust)
-  const deltaT = Math.max(0, tempC - ambientC);
-  // Non-linear AGC radiometric compression so both warm LiPo (40-60°C) and hot motors (85°C+) read cleanly
-  const thermalNorm = Math.min(1, Math.pow(deltaT / 78, 0.72));
-  // Attenuate signal toward atmospheric background by Beer-Lambert transmittance
-  const atten = Math.max(0.18, Math.min(1, transmittance));
+// =============================================================================
+// 1. PRECOMPUTED TILEABLE 2D fBm TEXTURE ATLAS & 256-ENTRY RADIOMETRIC LUTS
+// =============================================================================
+const NOISE_SIZE = 128;
+const FBM_FIELD = new Float32Array(NOISE_SIZE * NOISE_SIZE);
 
-  if (palette === 'whot') {
-    const bg = 24;
-    const raw = 38 + thermalNorm * 217 * (0.78 + shade * 0.22);
-    const v = Math.round(bg + (raw - bg) * atten);
-    return [v, Math.min(255, v + 3), Math.min(255, v + 6)];
+(() => {
+  const rng = mulberry32(918273);
+  const base = new Float32Array(NOISE_SIZE * NOISE_SIZE);
+  for (let i = 0; i < base.length; i++) base[i] = rng();
+
+  const sampleBilinear = (u: number, v: number): number => {
+    const x = ((u % NOISE_SIZE) + NOISE_SIZE) % NOISE_SIZE;
+    const y = ((v % NOISE_SIZE) + NOISE_SIZE) % NOISE_SIZE;
+    const x0 = Math.floor(x);
+    const y0 = Math.floor(y);
+    const x1 = (x0 + 1) % NOISE_SIZE;
+    const y1 = (y0 + 1) % NOISE_SIZE;
+    const fx = x - x0;
+    const fy = y - y0;
+    const sx = fx * fx * (3 - 2 * fx);
+    const sy = fy * fy * (3 - 2 * fy);
+    const v00 = base[y0 * NOISE_SIZE + x0]!;
+    const v10 = base[y0 * NOISE_SIZE + x1]!;
+    const v01 = base[y1 * NOISE_SIZE + x0]!;
+    const v11 = base[y1 * NOISE_SIZE + x1]!;
+    const a = v00 + (v10 - v00) * sx;
+    const b = v01 + (v11 - v01) * sx;
+    return a + (b - a) * sy;
+  };
+
+  for (let y = 0; y < NOISE_SIZE; y++) {
+    for (let x = 0; x < NOISE_SIZE; x++) {
+      let val = 0;
+      let amp = 0.52;
+      let freq = 0.0625;
+      let norm = 0;
+      for (let oct = 0; oct < 4; oct++) {
+        val += sampleBilinear(x * freq * 16, y * freq * 16) * amp;
+        norm += amp;
+        amp *= 0.5;
+        freq *= 2;
+      }
+      FBM_FIELD[y * NOISE_SIZE + x] = val / norm;
+    }
   }
+})();
 
-  if (palette === 'bhot') {
-    const bg = 188;
-    const raw = 172 - thermalNorm * 164 * (0.8 + shade * 0.2);
-    const v = Math.round(bg + (raw - bg) * atten);
-    return [Math.max(8, v - 2), Math.max(8, v), Math.max(10, v + 4)];
-  }
+function sampleFbm(x: number, y: number): number {
+  const fx = ((x % NOISE_SIZE) + NOISE_SIZE) % NOISE_SIZE;
+  const fy = ((y % NOISE_SIZE) + NOISE_SIZE) % NOISE_SIZE;
+  const x0 = Math.floor(fx);
+  const y0 = Math.floor(fy);
+  const x1 = (x0 + 1) & (NOISE_SIZE - 1);
+  const y1 = (y0 + 1) & (NOISE_SIZE - 1);
+  const tx = fx - x0;
+  const ty = fy - y0;
+  const r0 = y0 * NOISE_SIZE;
+  const r1 = y1 * NOISE_SIZE;
+  const a = FBM_FIELD[r0 + x0]! + (FBM_FIELD[r0 + x1]! - FBM_FIELD[r0 + x0]!) * tx;
+  const b = FBM_FIELD[r1 + x0]! + (FBM_FIELD[r1 + x1]! - FBM_FIELD[r1 + x0]!) * tx;
+  return a + (b - a) * ty;
+}
 
-  if (palette === 'iron') {
-    // True FLIR Ironbow LUT: deep indigo (0) -> violet (0.25) -> crimson (0.5) -> amber/gold (0.78) -> white-hot (1.0)
-    const t = Math.max(0, Math.min(1, thermalNorm * atten + 0.08 * (1 - atten)));
+// Precomputed 256-entry RGB Look-Up Tables (768 bytes each) for authentic per-pixel military imaging
+const LUT_WHOT = new Uint8Array(256 * 3);
+const LUT_BHOT = new Uint8Array(256 * 3);
+const LUT_IRON = new Uint8Array(256 * 3);
+const LUT_NVG = new Uint8Array(256 * 3);
+
+(() => {
+  // Exact FLIR Ironbow scientific thermal control stops
+  const ironStops: Array<[number, number, number, number]> = [
+    [0.0, 4, 3, 18],
+    [0.16, 28, 10, 74],
+    [0.34, 94, 18, 118],
+    [0.52, 168, 38, 92],
+    [0.68, 224, 90, 32],
+    [0.84, 250, 184, 34],
+    [0.94, 255, 240, 140],
+    [1.0, 255, 255, 255],
+  ];
+
+  for (let i = 0; i < 256; i++) {
+    const t = i / 255;
+    // Calibrated military AGC S-curve contrast shaping
+    const s = Math.min(1, Math.max(0, t < 0.5 ? 2 * t * t * 0.48 + t * 0.52 : 1 - 2 * (1 - t) * (1 - t) * 0.45 - (1 - t) * 0.1));
+    const agc = Math.min(1, Math.max(0, Math.pow(t, 0.94) * 0.65 + s * 0.35));
+
+    // WHOT: high-contrast cooled LWIR monochrome with subtle slate-cyan optical phosphor tint
+    const wv = Math.round(7 + agc * 246);
+    LUT_WHOT[i * 3] = Math.max(0, wv - 4);
+    LUT_WHOT[i * 3 + 1] = wv;
+    LUT_WHOT[i * 3 + 2] = Math.min(255, wv + 5);
+
+    // BHOT: authentic MQ-9 Reaper / Apache TADS polarity inversion (hot = deep obsidian, cold sky = warm pewter)
+    const bv = Math.round(216 - Math.pow(t, 0.88) * 209);
+    LUT_BHOT[i * 3] = Math.max(4, bv - 3);
+    LUT_BHOT[i * 3 + 1] = Math.max(5, bv);
+    LUT_BHOT[i * 3 + 2] = Math.min(230, bv + 5);
+
+    // IRON: interpolate FLIR Ironbow stops
     let r = 0;
     let g = 0;
     let b = 0;
-    if (t < 0.25) {
-      const k = t / 0.25;
-      r = 16 + k * 76;
-      g = 12 + k * 14;
-      b = 58 + k * 82;
-    } else if (t < 0.52) {
-      const k = (t - 0.25) / 0.27;
-      r = 92 + k * 124;
-      g = 26 + k * 34;
-      b = 140 - k * 66;
-    } else if (t < 0.8) {
-      const k = (t - 0.52) / 0.28;
-      r = 216 + k * 38;
-      g = 60 + k * 136;
-      b = 74 - k * 56;
-    } else {
-      const k = (t - 0.8) / 0.2;
-      r = 254;
-      g = 196 + k * 59;
-      b = 18 + k * 234;
+    for (let k = 0; k < ironStops.length - 1; k++) {
+      const a = ironStops[k]!;
+      const c = ironStops[k + 1]!;
+      if (t >= a[0] && t <= c[0]) {
+        const f = (t - a[0]) / Math.max(0.0001, c[0] - a[0]);
+        r = a[1] + (c[1] - a[1]) * f;
+        g = a[2] + (c[2] - a[2]) * f;
+        b = a[3] + (c[3] - a[3]) * f;
+        break;
+      }
     }
-    return [Math.round(r), Math.round(g), Math.round(b)];
+    LUT_IRON[i * 3] = Math.round(r);
+    LUT_IRON[i * 3 + 1] = Math.round(g);
+    LUT_IRON[i * 3 + 2] = Math.round(b);
+
+    // NVG: Gen-3 P43 Green Phosphor intensifier curve (deep emerald shadows -> luminous mint-white highlights)
+    const nvgG = Math.round(6 + Math.pow(t, 0.82) * 248);
+    const nvgR = Math.round(nvgG * (t > 0.72 ? 0.32 + (t - 0.72) * 1.9 : 0.16));
+    const nvgB = Math.round(nvgG * (t > 0.76 ? 0.28 + (t - 0.76) * 1.6 : 0.18));
+    LUT_NVG[i * 3] = Math.min(255, nvgR);
+    LUT_NVG[i * 3 + 1] = Math.min(255, nvgG);
+    LUT_NVG[i * 3 + 2] = Math.min(255, nvgB);
   }
+})();
 
-  if (palette === 'nvg') {
-    // Gen-3 P43 Phosphor Green Image Intensifier (amplifies optical albedo + subtle IR glint)
-    const bgG = 28;
-    const signal = Math.min(1, albedo * 0.62 + thermalNorm * 0.48) * (0.65 + shade * 0.35);
-    const g = Math.round(bgG + signal * 222 * atten);
-    const r = Math.round(g * (signal > 0.78 ? 0.65 : 0.26));
-    const b = Math.round(g * (signal > 0.78 ? 0.55 : 0.22));
-    return [r, g, b];
-  }
-
-  // Daylight / Dusk EO-TV Optical Channel (realistic atmospheric veiling glare + directional sun shading)
-  const skyR = timeOfDay === 'night' ? 10 : timeOfDay === 'dusk' ? 42 : 128;
-  const skyG = timeOfDay === 'night' ? 12 : timeOfDay === 'dusk' ? 48 : 142;
-  const skyB = timeOfDay === 'night' ? 16 : timeOfDay === 'dusk' ? 62 : 158;
-  const lightGain = timeOfDay === 'night' ? 0.16 : timeOfDay === 'dusk' ? 0.72 : 1.0;
-
-  const baseR = rgbHint ? rgbHint[0] : Math.round(albedo * 225);
-  const baseG = rgbHint ? rgbHint[1] : Math.round(albedo * 228);
-  const baseB = rgbHint ? rgbHint[2] : Math.round(albedo * 232);
-
-  const lit = (0.34 + 0.66 * shade) * lightGain;
-  const r = Math.round(skyR * (1 - atten) + baseR * lit * atten);
-  const g = Math.round(skyG * (1 - atten) + baseG * lit * atten);
-  const b = Math.round(skyB * (1 - atten) + baseB * lit * atten);
-  return [r, g, b];
+// =============================================================================
+// 2. RADIOMETRIC TEMPERATURE-TO-INTENSITY & 3D AIRFRAME GEOMETRY
+// =============================================================================
+function tempToRadiance255(tempC: number, ambientC: number, shade: number, transmittance: number): number {
+  const deltaT = Math.max(-6, tempC - ambientC);
+  // Crisp military AGC dynamic range: cold airframe ~72, warm biological/LiPo ~155-205, hot motors/exhaust ~235-255
+  const baseSignal =
+    deltaT <= 0
+      ? Math.max(24, 62 + deltaT * 3)
+      : 68 + Math.min(1, Math.pow(deltaT / 72, 0.58)) * 187;
+  const shaded = baseSignal * (0.78 + shade * 0.22);
+  const bgSky = 22;
+  return Math.max(12, Math.min(255, Math.round(bgSky + (shaded - bgSky) * Math.max(0.32, transmittance))));
 }
 
 function rotatePoint3D(p: Vec3, yaw: number, pitch: number, roll: number): Vec3 {
-  // Roll (around Z / nose axis)
   const cr = Math.cos(roll);
   const sr = Math.sin(roll);
   const x1 = p.x * cr - p.y * sr;
   const y1 = p.x * sr + p.y * cr;
   const z1 = p.z;
 
-  // Pitch (around X axis)
   const cp = Math.cos(pitch);
   const sp = Math.sin(pitch);
   const y2 = y1 * cp - z1 * sp;
   const z2 = y1 * sp + z1 * cp;
   const x2 = x1;
 
-  // Yaw (around Y / vertical axis)
   const cy = Math.cos(yaw);
   const sy = Math.sin(yaw);
   const x3 = x2 * cy + z2 * sy;
@@ -192,186 +242,188 @@ function rotatePoint3D(p: Vec3, yaw: number, pitch: number, roll: number): Vec3 
   return { x: x3, y: y3, z: z3 };
 }
 
-/**
- * Constructs physically grounded 3D airframe geometry with real per-component
- * surface temperatures (°C) and visual albedos.
- * Coordinate convention in model space:
- *   +Z = forward nose, +Y = up, +X = right wing/arm
- */
 function buildAirframeModel3D(airframe: string, timeSec: number): Primitive3D[] {
   const prims: Primitive3D[] = [];
-  const spin = timeSec * 28;
+  const spin = timeSec * 32;
 
   if (airframe === 'fpv_kamikaze' || airframe === 'fpv_fiber') {
     const isFiber = airframe === 'fpv_fiber';
-    // Swept carbon-fiber X-frame arms (tapered dual-spar look, matte charcoal carbon)
     const armTips: Vec3[] = [
-      { x: -1.12, y: 0.06, z: 0.92 },
-      { x: 1.12, y: 0.06, z: 0.92 },
-      { x: -1.04, y: 0.02, z: -0.9 },
-      { x: 1.04, y: 0.02, z: -0.9 },
+      { x: -1.16, y: 0.06, z: 0.94 },
+      { x: 1.16, y: 0.06, z: 0.94 },
+      { x: -1.08, y: 0.02, z: -0.92 },
+      { x: 1.08, y: 0.02, z: -0.92 },
     ];
     for (const tip of armTips) {
-      // Tapered carbon arm polygon (much sharper than a plain stick line)
-      const perpX = -tip.z * 0.065;
-      const perpZ = tip.x * 0.065;
+      const perpX = -tip.z * 0.075;
+      const perpZ = tip.x * 0.075;
+      // Solid tapered matte-carbon arm boom (warm near ESC/motor root via thermal conduction)
       prims.push({
         kind: 'poly',
         pts: [
-          { x: perpX * 1.4, y: 0.02, z: perpZ * 1.4 },
-          { x: tip.x + perpX * 0.7, y: tip.y, z: tip.z + perpZ * 0.7 },
-          { x: tip.x - perpX * 0.7, y: tip.y, z: tip.z - perpZ * 0.7 },
-          { x: -perpX * 1.4, y: 0.02, z: -perpZ * 1.4 },
+          { x: perpX * 1.45, y: 0.02, z: perpZ * 1.45 },
+          { x: tip.x + perpX * 0.72, y: tip.y, z: tip.z + perpZ * 0.72 },
+          { x: tip.x - perpX * 0.72, y: tip.y, z: tip.z - perpZ * 0.72 },
+          { x: -perpX * 1.45, y: 0.02, z: -perpZ * 1.45 },
         ],
-        tempC: 29,
-        albedo: 0.22,
+        tempC: 34,
+        albedo: 0.2,
         rgb: [36, 40, 46],
-        strokeWidth: 0.6,
       });
-      // Gunmetal anodized brushless motor stator bell (dark titanium in TV; 88°C hot core in FLIR!)
+      // ESC heat pad midway along arm (48°C)
       prims.push({
         kind: 'sphere',
-        c: { x: tip.x, y: tip.y + 0.07, z: tip.z },
-        r: 0.115,
-        tempC: 92,
-        albedo: 0.34,
-        rgb: [64, 70, 78],
-        glow: 1.15,
+        c: { x: tip.x * 0.56, y: tip.y + 0.04, z: tip.z * 0.56 },
+        r: 0.09,
+        tempC: 52,
+        albedo: 0.22,
+        rgb: [44, 48, 55],
+        glow: 0.35,
       });
-      // Translucent high-RPM 5-inch tri-blade rotor blur disc
+      // High-load brushless motor stator bell (94°C blazing thermal hotspot in LWIR, dark gunmetal in TV)
+      prims.push({
+        kind: 'sphere',
+        c: { x: tip.x, y: tip.y + 0.08, z: tip.z },
+        r: 0.135,
+        tempC: 96,
+        albedo: 0.32,
+        rgb: [58, 64, 72],
+        glow: 1.25,
+      });
+      // Motion-blurred spinning 5-inch tri-blade rotor wash disc
       prims.push({
         kind: 'rotor',
-        c: { x: tip.x, y: tip.y + 0.14, z: tip.z },
-        r: 0.56,
-        spinPhase: spin + tip.x * 2,
-        tempC: 33,
-        albedo: 0.5,
+        c: { x: tip.x, y: tip.y + 0.16, z: tip.z },
+        r: 0.58,
+        spinPhase: spin + tip.x * 2.1,
+        tempC: 31,
+        albedo: 0.45,
       });
     }
 
-    // Layered carbon chassis lower + upper deck with standoffs
+    // Main carbon chassis deck + top 6S LiPo battery brick (volumetric 3D box faces)
     prims.push({
       kind: 'poly',
       pts: [
-        { x: -0.26, y: -0.02, z: 0.68 },
-        { x: 0.26, y: -0.02, z: 0.68 },
-        { x: 0.22, y: -0.02, z: -0.76 },
-        { x: -0.22, y: -0.02, z: -0.76 },
+        { x: -0.28, y: -0.02, z: 0.72 },
+        { x: 0.28, y: -0.02, z: 0.72 },
+        { x: 0.24, y: -0.02, z: -0.78 },
+        { x: -0.24, y: -0.02, z: -0.78 },
       ],
-      tempC: 38,
-      albedo: 0.2,
-      rgb: [32, 36, 42],
+      tempC: 44,
+      albedo: 0.18,
+      rgb: [30, 34, 40],
     });
-    // Top-mounted 6S LiPo battery brick (volumetric top + side bevel; 66°C thermal core)
+    // LiPo battery top & front face (69°C warm pack)
     prims.push({
       kind: 'poly',
       pts: [
-        { x: -0.21, y: 0.26, z: 0.34 },
-        { x: 0.21, y: 0.26, z: 0.34 },
-        { x: 0.21, y: 0.26, z: -0.46 },
-        { x: -0.21, y: 0.26, z: -0.46 },
+        { x: -0.23, y: 0.28, z: 0.36 },
+        { x: 0.23, y: 0.28, z: 0.36 },
+        { x: 0.23, y: 0.28, z: -0.48 },
+        { x: -0.23, y: 0.28, z: -0.48 },
       ],
-      tempC: 68,
-      albedo: 0.3,
-      rgb: [52, 58, 68],
-      glow: 0.65,
+      tempC: 69,
+      albedo: 0.28,
+      rgb: [48, 54, 62],
+      glow: 0.75,
     });
     prims.push({
       kind: 'poly',
       pts: [
-        { x: -0.21, y: 0.26, z: 0.34 },
-        { x: 0.21, y: 0.26, z: 0.34 },
-        { x: 0.21, y: 0.04, z: 0.34 },
-        { x: -0.21, y: 0.04, z: 0.34 },
+        { x: -0.23, y: 0.28, z: 0.36 },
+        { x: 0.23, y: 0.28, z: 0.36 },
+        { x: 0.23, y: 0.04, z: 0.36 },
+        { x: -0.23, y: 0.04, z: 0.36 },
       ],
-      tempC: 62,
+      tempC: 64,
       albedo: 0.24,
-      rgb: [42, 46, 54],
+      rgb: [38, 43, 50],
     });
 
-    // Underslung PG-7V Shaped-Charge Warhead (military olive-drab steel cone + collar + piezo fuze)
+    // Underslung PG-7V / mortar warhead payload (cool olive-drab steel cone + standoff fuze rod)
     prims.push({
       kind: 'poly',
       pts: [
-        { x: 0, y: -0.19, z: 1.46 },
-        { x: 0.25, y: -0.22, z: 0.64 },
-        { x: 0.14, y: -0.22, z: -0.22 },
-        { x: -0.14, y: -0.22, z: -0.22 },
-        { x: -0.25, y: -0.22, z: 0.64 },
+        { x: 0, y: -0.2, z: 1.54 },
+        { x: 0.26, y: -0.24, z: 0.66 },
+        { x: 0.15, y: -0.24, z: -0.24 },
+        { x: -0.15, y: -0.24, z: -0.24 },
+        { x: -0.26, y: -0.24, z: 0.66 },
       ],
-      tempC: 25,
-      albedo: 0.36,
-      rgb: [76, 86, 66],
-      strokeWidth: 0.9,
+      tempC: 24,
+      albedo: 0.34,
+      rgb: [74, 82, 64],
     });
     prims.push({
       kind: 'line',
-      a: { x: 0, y: -0.19, z: 1.46 },
-      b: { x: 0, y: -0.19, z: 1.86 },
-      width: 1.8,
-      tempC: 24,
-      albedo: 0.68,
-      rgb: [168, 158, 128],
+      a: { x: 0, y: -0.2, z: 1.54 },
+      b: { x: 0, y: -0.2, z: 1.94 },
+      width: 2.0,
+      tempC: 23,
+      albedo: 0.62,
+      rgb: [152, 144, 120],
     });
-    // Forward FPV camera lens housing + VTX RF hotspot
+
+    // Nose FPV camera dome + VTX thermal transmitter hotspot
     prims.push({
       kind: 'sphere',
-      c: { x: 0, y: 0.12, z: 0.58 },
-      r: 0.095,
-      tempC: isFiber ? 42 : 78,
-      albedo: 0.28,
-      rgb: [48, 54, 62],
-      glow: isFiber ? 0.28 : 0.85,
+      c: { x: 0, y: 0.12, z: 0.6 },
+      r: 0.105,
+      tempC: isFiber ? 44 : 80,
+      albedo: 0.26,
+      rgb: [46, 52, 58],
+      glow: isFiber ? 0.3 : 0.9,
     });
 
     if (!isFiber) {
-      // Rear VTX antenna mast (matte black coax + small stubby cap)
+      // Rear VTX antenna mast + circular-polarized cap
       prims.push({
         kind: 'line',
-        a: { x: 0, y: 0.08, z: -0.72 },
-        b: { x: 0, y: 0.52, z: -1.04 },
-        width: 1.3,
+        a: { x: 0, y: 0.08, z: -0.74 },
+        b: { x: 0, y: 0.56, z: -1.08 },
+        width: 1.4,
         tempC: 30,
-        albedo: 0.4,
-        rgb: [68, 72, 78],
+        albedo: 0.38,
+        rgb: [64, 68, 74],
       });
       prims.push({
         kind: 'sphere',
-        c: { x: 0, y: 0.54, z: -1.06 },
-        r: 0.075,
-        tempC: 48,
-        albedo: 0.45,
-        rgb: [88, 94, 102],
+        c: { x: 0, y: 0.58, z: -1.1 },
+        r: 0.085,
+        tempC: 52,
+        albedo: 0.42,
+        rgb: [82, 88, 96],
       });
     } else {
-      // Underslung cylindrical fiber-optic spool canister + live swaying glass filament
+      // Underslung cylindrical fiber-optic spool canister + live wind-swaying glass tether
       prims.push({
         kind: 'poly',
         pts: [
-          { x: -0.22, y: -0.44, z: -0.08 },
-          { x: 0.22, y: -0.44, z: -0.08 },
-          { x: 0.22, y: -0.44, z: -0.88 },
-          { x: -0.22, y: -0.44, z: -0.88 },
+          { x: -0.24, y: -0.46, z: -0.06 },
+          { x: 0.24, y: -0.46, z: -0.06 },
+          { x: 0.24, y: -0.46, z: -0.92 },
+          { x: -0.24, y: -0.46, z: -0.92 },
         ],
-        tempC: 31,
-        albedo: 0.56,
-        rgb: [116, 126, 138],
+        tempC: 30,
+        albedo: 0.54,
+        rgb: [112, 122, 134],
       });
-      let prev: Vec3 = { x: 0, y: -0.44, z: -0.88 };
-      for (let s = 1; s <= 5; s++) {
+      let prev: Vec3 = { x: 0, y: -0.46, z: -0.92 };
+      for (let s = 1; s <= 6; s++) {
         const next: Vec3 = {
-          x: Math.sin(timeSec * 4.5 + s * 0.9) * 0.14 * s,
-          y: -0.44 - s * 0.22 + Math.cos(timeSec * 3.8 + s) * 0.06,
-          z: -0.88 - s * 0.44,
+          x: Math.sin(timeSec * 4.4 + s * 0.85) * 0.15 * s,
+          y: -0.46 - s * 0.21 + Math.cos(timeSec * 3.6 + s) * 0.06,
+          z: -0.92 - s * 0.44,
         };
         prims.push({
           kind: 'line',
           a: prev,
           b: next,
           width: 1.0,
-          tempC: 22,
-          albedo: 0.8,
-          rgb: [196, 214, 228],
+          tempC: 24,
+          albedo: 0.78,
+          rgb: [192, 208, 222],
         });
         prev = next;
       }
@@ -380,328 +432,342 @@ function buildAirframeModel3D(airframe: string, timeSec: number): Primitive3D[] 
   }
 
   if (airframe === 'commercial_quad' || airframe === 'multirotor') {
-    // Sleek light-gray Mavic/Matrice fuselage
+    // Consumer Mavic/Matrice sculpted light-gray body
     prims.push({
       kind: 'poly',
       pts: [
-        { x: 0, y: 0.14, z: 0.88 },
-        { x: 0.36, y: 0.1, z: 0.35 },
-        { x: 0.3, y: 0.06, z: -0.78 },
-        { x: -0.3, y: 0.06, z: -0.78 },
-        { x: -0.36, y: 0.1, z: 0.35 },
+        { x: 0, y: 0.15, z: 0.92 },
+        { x: 0.38, y: 0.11, z: 0.38 },
+        { x: 0.32, y: 0.07, z: -0.8 },
+        { x: -0.32, y: 0.07, z: -0.8 },
+        { x: -0.38, y: 0.11, z: 0.38 },
       ],
-      tempC: 36,
-      albedo: 0.82,
-      rgb: [204, 210, 218],
+      tempC: 37,
+      albedo: 0.8,
+      rgb: [196, 202, 210],
     });
-    // Warm battery top deck
     prims.push({
       kind: 'sphere',
-      c: { x: 0, y: 0.14, z: -0.05 },
-      r: 0.28,
-      tempC: 48,
-      albedo: 0.72,
-      rgb: [176, 182, 190],
-      glow: 0.35,
+      c: { x: 0, y: 0.15, z: -0.05 },
+      r: 0.3,
+      tempC: 50,
+      albedo: 0.7,
+      rgb: [172, 178, 186],
+      glow: 0.42,
     });
-    // Wide symmetric landing skids (classic civilian visual cue!)
+    // Wide symmetric landing skids
     for (const side of [-1, 1]) {
       prims.push({
         kind: 'line',
-        a: { x: side * 0.28, y: 0, z: 0.25 },
-        b: { x: side * 0.52, y: -0.62, z: 0.25 },
+        a: { x: side * 0.28, y: 0, z: 0.26 },
+        b: { x: side * 0.54, y: -0.64, z: 0.26 },
         width: 1.8,
         tempC: 21,
-        albedo: 0.75,
-        rgb: [180, 186, 194],
+        albedo: 0.72,
+        rgb: [176, 182, 190],
       });
       prims.push({
         kind: 'line',
-        a: { x: side * 0.28, y: 0, z: -0.32 },
-        b: { x: side * 0.52, y: -0.62, z: -0.32 },
+        a: { x: side * 0.28, y: 0, z: -0.34 },
+        b: { x: side * 0.54, y: -0.64, z: -0.34 },
         width: 1.8,
         tempC: 21,
-        albedo: 0.75,
-        rgb: [180, 186, 194],
+        albedo: 0.72,
+        rgb: [176, 182, 190],
       });
       prims.push({
         kind: 'line',
-        a: { x: side * 0.52, y: -0.62, z: 0.58 },
-        b: { x: side * 0.52, y: -0.62, z: -0.62 },
+        a: { x: side * 0.54, y: -0.64, z: 0.6 },
+        b: { x: side * 0.54, y: -0.64, z: -0.64 },
         width: 2.2,
         tempC: 20,
-        albedo: 0.78,
-        rgb: [190, 196, 204],
+        albedo: 0.75,
+        rgb: [184, 190, 198],
       });
     }
-    // Underslung spherical camera gimbal ball
+    // Underslung camera gimbal sphere
     prims.push({
       kind: 'sphere',
-      c: { x: 0, y: -0.24, z: 0.58 },
-      r: 0.17,
-      tempC: 32,
-      albedo: 0.25,
-      rgb: [42, 48, 56],
+      c: { x: 0, y: -0.25, z: 0.6 },
+      r: 0.18,
+      tempC: 34,
+      albedo: 0.22,
+      rgb: [38, 44, 52],
     });
-    // 4 outstretched folding booms + moderate-temp brushless motors + wide rotors
     const tips: Vec3[] = [
-      { x: -1.35, y: 0.15, z: 0.85 },
-      { x: 1.35, y: 0.15, z: 0.85 },
-      { x: -1.25, y: 0.08, z: -0.82 },
-      { x: 1.25, y: 0.08, z: -0.82 },
+      { x: -1.38, y: 0.16, z: 0.88 },
+      { x: 1.38, y: 0.16, z: 0.88 },
+      { x: -1.28, y: 0.08, z: -0.84 },
+      { x: 1.28, y: 0.08, z: -0.84 },
     ];
     for (const tip of tips) {
       prims.push({
         kind: 'line',
         a: { x: Math.sign(tip.x) * 0.28, y: 0.08, z: Math.sign(tip.z) * 0.3 },
         b: tip,
-        width: 2.8,
-        tempC: 26,
-        albedo: 0.78,
-        rgb: [194, 200, 208],
+        width: 3.0,
+        tempC: 27,
+        albedo: 0.76,
+        rgb: [188, 194, 202],
       });
       prims.push({
         kind: 'sphere',
-        c: { x: tip.x, y: tip.y + 0.06, z: tip.z },
-        r: 0.15,
-        tempC: 54,
-        albedo: 0.5,
-        rgb: [95, 102, 112],
-        glow: 0.45,
+        c: { x: tip.x, y: tip.y + 0.07, z: tip.z },
+        r: 0.16,
+        tempC: 56,
+        albedo: 0.48,
+        rgb: [90, 98, 108],
+        glow: 0.55,
       });
       prims.push({
         kind: 'rotor',
-        c: { x: tip.x, y: tip.y + 0.15, z: tip.z },
-        r: 0.68,
-        spinPhase: spin * 0.75 + tip.x,
+        c: { x: tip.x, y: tip.y + 0.16, z: tip.z },
+        r: 0.7,
+        spinPhase: spin * 0.72 + tip.x,
         tempC: 26,
-        albedo: 0.65,
+        albedo: 0.6,
       });
     }
     return prims;
   }
 
   if (airframe === 'fixed_wing_recon' || airframe === 'fixed_wing') {
-    // High-aspect straight tapered reconnaissance wings (Orlan-10 / Supercam profile)
+    // High-aspect straight recon wings (Orlan-10 / Bayraktar / Supercam silhouette)
     prims.push({
       kind: 'poly',
       pts: [
-        { x: -2.45, y: 0.14, z: 0.18 },
-        { x: -2.35, y: 0.14, z: -0.18 },
-        { x: 0, y: 0.08, z: -0.34 },
-        { x: 2.35, y: 0.14, z: -0.18 },
-        { x: 2.45, y: 0.14, z: 0.18 },
-        { x: 0, y: 0.1, z: 0.36 },
+        { x: -2.55, y: 0.16, z: 0.18 },
+        { x: -2.42, y: 0.16, z: -0.2 },
+        { x: 0, y: 0.08, z: -0.38 },
+        { x: 2.42, y: 0.16, z: -0.2 },
+        { x: 2.55, y: 0.16, z: 0.18 },
+        { x: 0, y: 0.11, z: 0.38 },
       ],
       tempC: 24,
-      albedo: 0.76,
-      rgb: [184, 192, 198],
+      albedo: 0.74,
+      rgb: [176, 184, 190],
     });
-    // Wingtip winglets
     for (const side of [-1, 1]) {
       prims.push({
         kind: 'line',
-        a: { x: side * 2.42, y: 0.14, z: 0.14 },
-        b: { x: side * 2.52, y: 0.46, z: -0.12 },
-        width: 2.2,
+        a: { x: side * 2.5, y: 0.16, z: 0.14 },
+        b: { x: side * 2.6, y: 0.48, z: -0.14 },
+        width: 2.3,
         tempC: 22,
-        albedo: 0.72,
+        albedo: 0.7,
+        rgb: [168, 176, 182],
       });
     }
-    // Aerodynamic fuselage
+    // Fuselage boom
     prims.push({
       kind: 'poly',
       pts: [
-        { x: 0, y: 0.02, z: 1.55 },
-        { x: 0.22, y: 0.04, z: 0.55 },
-        { x: 0.18, y: 0.02, z: -1.35 },
-        { x: 0, y: 0.04, z: -1.62 },
-        { x: -0.18, y: 0.02, z: -1.35 },
-        { x: -0.22, y: 0.04, z: 0.55 },
+        { x: 0, y: 0.02, z: 1.62 },
+        { x: 0.24, y: 0.04, z: 0.58 },
+        { x: 0.19, y: 0.02, z: -1.4 },
+        { x: 0, y: 0.04, z: -1.68 },
+        { x: -0.19, y: 0.02, z: -1.4 },
+        { x: -0.24, y: 0.04, z: 0.58 },
       ],
-      tempC: 36,
-      albedo: 0.72,
-      rgb: [168, 176, 184],
+      tempC: 38,
+      albedo: 0.7,
+      rgb: [162, 170, 178],
     });
     // V-Tail empennage
     for (const side of [-1, 1]) {
       prims.push({
         kind: 'poly',
         pts: [
-          { x: 0, y: 0.04, z: -1.25 },
-          { x: side * 0.78, y: 0.48, z: -1.52 },
-          { x: side * 0.68, y: 0.44, z: -1.72 },
-          { x: 0, y: 0.04, z: -1.58 },
+          { x: 0, y: 0.04, z: -1.28 },
+          { x: side * 0.82, y: 0.5, z: -1.56 },
+          { x: side * 0.7, y: 0.46, z: -1.78 },
+          { x: 0, y: 0.04, z: -1.62 },
         ],
         tempC: 23,
-        albedo: 0.74,
-        rgb: [176, 184, 192],
+        albedo: 0.72,
+        rgb: [170, 178, 186],
       });
     }
     // Belly EO/IR Recon Gimbal Turret
     prims.push({
       kind: 'sphere',
-      c: { x: 0, y: -0.24, z: 0.42 },
-      r: 0.19,
-      tempC: 34,
-      albedo: 0.2,
-      rgb: [36, 42, 50],
+      c: { x: 0, y: -0.25, z: 0.44 },
+      r: 0.2,
+      tempC: 35,
+      albedo: 0.18,
+      rgb: [34, 40, 48],
     });
-    // Nose IC Engine Cylinder + Blazing Thermal Exhaust Plume (165°C!)
+    // Blazing 2-stroke IC Engine & Manifold (168°C!)
     prims.push({
       kind: 'sphere',
-      c: { x: 0, y: 0.02, z: 1.32 },
-      r: 0.22,
-      tempC: 165,
-      albedo: 0.5,
-      rgb: [220, 125, 65],
-      glow: 1.5,
+      c: { x: 0, y: 0.02, z: 1.36 },
+      r: 0.24,
+      tempC: 168,
+      albedo: 0.46,
+      rgb: [130, 102, 86],
+      glow: 1.65,
     });
     prims.push({
       kind: 'rotor',
-      c: { x: 0, y: 0.02, z: 1.62 },
-      r: 0.55,
-      spinPhase: spin * 1.2,
+      c: { x: 0, y: 0.02, z: 1.68 },
+      r: 0.56,
+      spinPhase: spin * 1.25,
       tempC: 32,
-      albedo: 0.55,
+      albedo: 0.52,
     });
-    // Hot exhaust plume trail
-    for (let i = 1; i <= 3; i++) {
+    // Volumetric trailing hot exhaust wisps (soft feathered plume, never hard solid balls)
+    for (let i = 1; i <= 6; i++) {
+      const drift = (timeSec * 2.2 + i * 0.65) % 1;
+      const dist = i * 0.34 + drift * 0.22;
       prims.push({
         kind: 'sphere',
         c: {
-          x: Math.sin(timeSec * 9 + i) * 0.06,
-          y: -0.14 + Math.cos(timeSec * 8 + i) * 0.05,
-          z: 0.85 - i * 0.45,
+          x: Math.sin(timeSec * 6.5 + i * 1.4) * 0.06 * i,
+          y: -0.06 + Math.cos(timeSec * 5.8 + i) * 0.04 * i,
+          z: 0.95 - dist,
         },
-        r: 0.14 + i * 0.05,
-        tempC: 115 - i * 24,
-        albedo: 0.15,
-        glow: 1.1 - i * 0.25,
+        r: 0.11 + i * 0.045,
+        tempC: Math.max(24, 118 - i * 16),
+        albedo: 0.1,
+        rgb: [150, 155, 162],
+        glow: Math.max(0.15, 0.9 - i * 0.14),
+        softPlume: true,
       });
     }
     return prims;
   }
 
   if (airframe === 'decoy_drone') {
-    // Cropped-delta foam/composite flying-wing lure
+    // Cropped-delta flying-wing radar/IR lure
     prims.push({
       kind: 'poly',
       pts: [
-        { x: 0, y: 0.04, z: 1.38 },
-        { x: 1.62, y: 0.0, z: -0.62 },
-        { x: 1.32, y: 0.0, z: -0.92 },
-        { x: 0, y: 0.06, z: -0.52 },
-        { x: -1.32, y: 0.0, z: -0.92 },
-        { x: -1.62, y: 0.0, z: -0.62 },
+        { x: 0, y: 0.04, z: 1.42 },
+        { x: 1.68, y: 0.0, z: -0.64 },
+        { x: 1.36, y: 0.0, z: -0.95 },
+        { x: 0, y: 0.06, z: -0.54 },
+        { x: -1.36, y: 0.0, z: -0.95 },
+        { x: -1.68, y: 0.0, z: -0.64 },
       ],
       tempC: 27,
-      albedo: 0.62,
-      rgb: [152, 156, 146],
+      albedo: 0.58,
+      rgb: [142, 146, 138],
     });
-    // Vertical wingtip stabilizer fins
     for (const side of [-1, 1]) {
       prims.push({
         kind: 'poly',
         pts: [
-          { x: side * 1.48, y: 0.0, z: -0.45 },
-          { x: side * 1.54, y: 0.46, z: -0.82 },
-          { x: side * 1.48, y: 0.0, z: -0.92 },
+          { x: side * 1.52, y: 0.0, z: -0.46 },
+          { x: side * 1.58, y: 0.48, z: -0.84 },
+          { x: side * 1.52, y: 0.0, z: -0.95 },
         ],
         tempC: 24,
-        albedo: 0.58,
+        albedo: 0.54,
+        rgb: [130, 134, 126],
       });
     }
-    // Metallic Luneburg radar-augmenting lens bulge on center fuselage (cool metallic reflection)
+    // Metallic Luneburg radar-augmenting lens dome
     prims.push({
       kind: 'sphere',
-      c: { x: 0, y: 0.18, z: 0.12 },
-      r: 0.34,
+      c: { x: 0, y: 0.19, z: 0.12 },
+      r: 0.35,
       tempC: 22,
-      albedo: 0.94,
-      rgb: [215, 222, 232],
+      albedo: 0.9,
+      rgb: [204, 212, 222],
     });
-    // Blazing Rear Pyrotechnic IR Decoy Flare (340°C extreme bloom!)
-    const flarePulse = 1 + Math.sin(timeSec * 19) * 0.16;
+    // Extreme Rear Pyrotechnic IR Decoy Flare (330°C + trailing smoke/heat plume)
+    const flarePulse = 1 + Math.sin(timeSec * 21) * 0.16;
     prims.push({
       kind: 'sphere',
-      c: { x: 0, y: 0.02, z: -0.78 },
-      r: 0.32 * flarePulse,
-      tempC: 340,
+      c: { x: 0, y: 0.02, z: -0.8 },
+      r: 0.34 * flarePulse,
+      tempC: 330,
       albedo: 1.0,
-      rgb: [255, 232, 140],
-      glow: 2.3,
+      rgb: [255, 224, 130],
+      glow: 2.4,
     });
+    for (let i = 1; i <= 6; i++) {
+      prims.push({
+        kind: 'sphere',
+        c: {
+          x: Math.sin(timeSec * 8 + i * 1.3) * 0.08 * i,
+          y: 0.02 + Math.cos(timeSec * 7 + i) * 0.05 * i,
+          z: -0.95 - i * 0.38,
+        },
+        r: 0.16 + i * 0.06,
+        tempC: Math.max(32, 210 - i * 30),
+        albedo: 0.28,
+        rgb: [188, 184, 176],
+        glow: Math.max(0.2, 1.35 - i * 0.2),
+        softPlume: true,
+      });
+    }
     return prims;
   }
 
   if (airframe === 'bird') {
-    // Articulated 3D flapping raptor/waterfowl wings with realistic flap + brief glide cadence
-    const cycle = timeSec * 4.6;
-    const flapRaw = Math.sin(cycle);
-    const wingElev = flapRaw * 0.72;
-    const tipLag = Math.sin(cycle - 0.55) * 0.95;
+    const cycle = timeSec * 4.8;
+    const wingElev = Math.sin(cycle) * 0.75;
+    const tipLag = Math.sin(cycle - 0.55) * 0.98;
 
-    // Streamlined warm biological torso (39°C core)
+    // Warm biological torso (39°C pectoral core)
     prims.push({
       kind: 'poly',
       pts: [
-        { x: 0, y: 0.08, z: 0.92 }, // beak
-        { x: 0.18, y: 0.05, z: 0.35 },
-        { x: 0.22, y: 0.0, z: -0.15 },
-        { x: 0.12, y: 0.0, z: -0.68 },
-        { x: -0.12, y: 0.0, z: -0.68 },
-        { x: -0.22, y: 0.0, z: -0.15 },
-        { x: -0.18, y: 0.05, z: 0.35 },
+        { x: 0, y: 0.08, z: 0.96 },
+        { x: 0.19, y: 0.05, z: 0.36 },
+        { x: 0.23, y: 0.0, z: -0.16 },
+        { x: 0.12, y: 0.0, z: -0.7 },
+        { x: -0.12, y: 0.0, z: -0.7 },
+        { x: -0.23, y: 0.0, z: -0.16 },
+        { x: -0.19, y: 0.05, z: 0.36 },
       ],
-      tempC: 39,
-      albedo: 0.34,
-      rgb: [94, 86, 78],
-      glow: 0.28,
+      tempC: 40,
+      albedo: 0.32,
+      rgb: [88, 82, 74],
+      glow: 0.35,
     });
-    // Fanned tail feathers (cool)
     prims.push({
       kind: 'poly',
       pts: [
-        { x: 0.1, y: 0.0, z: -0.62 },
-        { x: 0.36, y: -0.04, z: -1.08 },
-        { x: 0, y: -0.02, z: -0.96 },
-        { x: -0.36, y: -0.04, z: -1.08 },
-        { x: -0.1, y: 0.0, z: -0.62 },
+        { x: 0.1, y: 0.0, z: -0.64 },
+        { x: 0.38, y: -0.04, z: -1.12 },
+        { x: 0, y: -0.02, z: -0.98 },
+        { x: -0.38, y: -0.04, z: -1.12 },
+        { x: -0.1, y: 0.0, z: -0.64 },
       ],
       tempC: 24,
-      albedo: 0.3,
-      rgb: [78, 72, 66],
+      albedo: 0.28,
+      rgb: [74, 68, 62],
     });
-    // Articulated left & right wings (inner humerus + swept outer primary feathers)
     for (const side of [-1, 1]) {
-      const elbow: Vec3 = { x: side * 0.92, y: wingElev * 0.65, z: 0.24 };
-      const tip: Vec3 = { x: side * 1.98, y: tipLag, z: -0.12 };
-      const trailMid: Vec3 = { x: side * 0.85, y: wingElev * 0.45 - 0.08, z: -0.34 };
+      const elbow: Vec3 = { x: side * 0.95, y: wingElev * 0.66, z: 0.25 };
+      const tip: Vec3 = { x: side * 2.05, y: tipLag, z: -0.12 };
+      const trailMid: Vec3 = { x: side * 0.88, y: wingElev * 0.45 - 0.08, z: -0.35 };
       prims.push({
         kind: 'poly',
         pts: [
-          { x: side * 0.16, y: 0.04, z: 0.34 },
+          { x: side * 0.16, y: 0.04, z: 0.35 },
           elbow,
           trailMid,
-          { x: side * 0.16, y: -0.02, z: -0.36 },
+          { x: side * 0.16, y: -0.02, z: -0.37 },
         ],
         tempC: 34,
-        albedo: 0.36,
-        rgb: [104, 96, 88],
+        albedo: 0.34,
+        rgb: [98, 90, 82],
       });
       prims.push({
         kind: 'poly',
-        pts: [elbow, tip, { x: side * 1.55, y: tipLag * 0.8 - 0.05, z: -0.38 }, trailMid],
+        pts: [elbow, tip, { x: side * 1.58, y: tipLag * 0.8 - 0.05, z: -0.39 }, trailMid],
         tempC: 23,
-        albedo: 0.28,
-        rgb: [72, 66, 62],
+        albedo: 0.26,
+        rgb: [68, 63, 58],
       });
     }
     return prims;
   }
 
-  // Clutter / environmental false return: turbulent drifting pockets
+  // Atmospheric / clutter ghost returns
   for (let i = 0; i < 6; i++) {
     const a = timeSec * 1.1 + i * 1.05;
     prims.push({
@@ -711,15 +777,19 @@ function buildAirframeModel3D(airframe: string, timeSec: number): Primitive3D[] 
         y: Math.sin(a * 1.3) * 0.38,
         z: Math.sin(a * 0.7) * 0.5,
       },
-      r: 0.18 + (i % 3) * 0.06,
-      tempC: 24 + (i % 2) * 4,
-      albedo: 0.35,
-      glow: 0.2,
+      r: 0.2 + (i % 3) * 0.07,
+      tempC: 24 + (i % 2) * 5,
+      albedo: 0.32,
+      rgb: [120, 128, 138],
+      glow: 0.22,
     });
   }
   return prims;
 }
 
+// =============================================================================
+// 3. MAIN PHOTOREALISTIC RADIOMETRIC EO/IR TARGETING POD CANVAS
+// =============================================================================
 export function FlirOpticsCanvas({
   eo,
   track,
@@ -751,17 +821,19 @@ export function FlirOpticsCanvas({
   const smoothElevRef = useRef<number>(4);
   const prevCourseRef = useRef<number | undefined>(track?.courseDeg);
   const smoothTurnRateRef = useRef<number>(0);
+  // Motorized gimbal PID chase lag offsets (target pulls slightly off-boresight during hard maneuvers)
+  const gimbalLagXRef = useRef<number>(0);
+  const gimbalLagYRef = useRef<number>(0);
 
   useEffect(() => {
     if (nucTriggerCount > 0) {
-      nucUntilRef.current = performance.now() + 210;
+      nucUntilRef.current = performance.now() + 215;
     }
   }, [nucTriggerCount]);
 
   useEffect(() => {
     if (prevZoomRef.current !== zoom) {
       prevZoomRef.current = zoom;
-      // Trigger realistic motorized telephoto lens focus-hunting pulse
       focusLagRef.current = 1.0;
     }
   }, [zoom]);
@@ -769,24 +841,48 @@ export function FlirOpticsCanvas({
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
+    const outCtx = canvas.getContext('2d');
+    if (!outCtx) return;
 
-    // Pre-generate static FPN microbolometer column bias & rain/star seeds
-    const prng = mulberry32(421337);
-    const fpnCols = Array.from({ length: 160 }, () => (prng() - 0.5) * 14);
-    const particles = Array.from({ length: 65 }, () => ({
+    // Native Focal-Plane Array (FPA) offscreen sensor buffers (authentic 640-class military LWIR/EO sharpness)
+    const fpaW = propsRef.current.isExpanded ? 512 : 336;
+    const fpaH = propsRef.current.isExpanded ? 288 : 176;
+
+    const sceneCanvas = document.createElement('canvas');
+    sceneCanvas.width = fpaW;
+    sceneCanvas.height = fpaH;
+    const sCtx = sceneCanvas.getContext('2d', { willReadFrequently: true });
+
+    const heatCanvas = document.createElement('canvas');
+    heatCanvas.width = fpaW;
+    heatCanvas.height = fpaH;
+    const hCtx = heatCanvas.getContext('2d');
+
+    if (!sCtx || !hCtx) return;
+
+    // Pre-generate static microbolometer FPN column offsets, defective hot/cold pixels, and rain streaks
+    const prng = mulberry32(774129);
+    const fpnCols = new Float32Array(fpaW);
+    for (let x = 0; x < fpaW; x++) {
+      fpnCols[x] = (prng() - 0.5) * 6.5;
+    }
+    const deadPixels = Array.from({ length: 10 }, () => ({
+      x: Math.floor(14 + prng() * (fpaW - 28)),
+      y: Math.floor(14 + prng() * (fpaH - 28)),
+      bias: prng() > 0.45 ? 44 : -34,
+    }));
+    const rainDrops = Array.from({ length: 58 }, () => ({
       x: prng(),
       y: prng(),
-      speed: 0.5 + prng() * 1.1,
-      len: 0.03 + prng() * 0.06,
+      speed: 0.55 + prng() * 1.15,
+      len: 0.035 + prng() * 0.065,
     }));
 
-    // Offscreen low-res microbolometer noise tile for fast, authentic sensor grain
-    const noiseCanvas = document.createElement('canvas');
-    noiseCanvas.width = 128;
-    noiseCanvas.height = 72;
-    const noiseCtx = noiseCanvas.getContext('2d');
+    // Reusable background ImageData for fast volumetric fBm sky/clouds/terrain
+    const bgImg = sCtx.createImageData(fpaW, fpaH);
+    const bgData = bgImg.data;
+    // Reusable copy buffer for chromatic aberration & mirage refraction
+    const copyBuf = new Uint8ClampedArray(fpaW * fpaH * 4);
 
     let rafId = 0;
     let lastTime = performance.now();
@@ -821,280 +917,297 @@ export function FlirOpticsCanvas({
         isExpanded: curExp,
       } = propsRef.current;
 
-      const W = canvas.width;
-      const H = canvas.height;
-      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const W = fpaW;
+      const H = fpaH;
       const cx = W * 0.5;
       const cy = H * 0.5;
 
       const isLocked = curEo.state === 'locked';
       const isSlewing = curEo.state === 'slewing';
       const hasTrack = Boolean(curTrack) || isLocked;
-      const isNightTv = curPalette === 'tv' && curTod === 'night';
+      const isTv = curPalette === 'tv';
+      const isNightTv = isTv && curTod === 'night';
+      const isIrMode = curPalette === 'whot' || curPalette === 'bhot' || curPalette === 'iron';
 
       const rangeM = Math.max(160, curTrack?.rangeM ?? (isLocked ? 1240 : 1850));
       const altM = curTrack?.altitudeM ?? (isLocked ? 75 : 80);
       const targetBrg = curTrack?.bearingDeg ?? 0;
       const targetElev = (Math.atan2(Math.max(5, altM - 15), rangeM) * 180) / Math.PI;
 
-      // Smooth gimbal tracking lag (realistic 2-axis motorized turret inertia)
+      // Smooth 2-axis motorized gimbal inertia
       let azmDiff = ((targetBrg - smoothAzmRef.current + 540) % 360) - 180;
       if (azmDiff < -180) azmDiff += 360;
       const slewRate = isSlewing ? 0.09 : 0.22;
       smoothAzmRef.current = (smoothAzmRef.current + azmDiff * slewRate + 360) % 360;
       smoothElevRef.current += (targetElev - smoothElevRef.current) * 0.16;
 
-      // Decay autofocus hunting after zoom transition
-      focusLagRef.current = Math.max(0, focusLagRef.current - dt * 2.6);
+      // Live target turn rate & damped PID gimbal chase lag
+      if (curTrack?.courseDeg !== undefined) {
+        if (prevCourseRef.current !== undefined) {
+          let cDiff = ((curTrack.courseDeg - prevCourseRef.current + 540) % 360) - 180;
+          if (cDiff < -180) cDiff += 360;
+          const instRate = cDiff / Math.max(0.05, dt);
+          smoothTurnRateRef.current += (instRate - smoothTurnRateRef.current) * 0.14;
+        }
+        prevCourseRef.current = curTrack.courseDeg;
+      } else {
+        smoothTurnRateRef.current *= 0.9;
+      }
+      const turnRate = smoothTurnRateRef.current;
 
-      // Ambient temperature & Beer-Lambert atmospheric extinction
-      const ambientC = curTod === 'night' ? 14 : curTod === 'dusk' ? 18 : 24;
+      // Gimbal servo momentarily lags behind fast weaving/banking targets, then chases back to boresight
+      const desiredLagX = Math.max(-14, Math.min(14, (turnRate / 28) * 6.5 * Math.sqrt(curZoom)));
+      const desiredLagY = Math.sin(timeSec * 1.65) * (1.8 + curZoom * 0.45);
+      gimbalLagXRef.current += (desiredLagX - gimbalLagXRef.current) * Math.min(1, dt * 4.2);
+      gimbalLagYRef.current += (desiredLagY - gimbalLagYRef.current) * Math.min(1, dt * 4.5);
+
+      focusLagRef.current = Math.max(0, focusLagRef.current - dt * 2.4);
+
+      // Ambient temperature & Beer-Lambert atmospheric transmittance
+      const ambientC = curTod === 'night' ? 13 : curTod === 'dusk' ? 18 : 24;
       const weatherBeta =
         curWeather === 'fog'
-          ? curPalette === 'tv' ? 0.00072 : 0.00028
+          ? isTv ? 0.00072 : 0.00028
           : curWeather === 'rain'
-          ? curPalette === 'tv' ? 0.00046 : 0.00032
+          ? isTv ? 0.00046 : 0.00032
           : curWeather === 'haze'
-          ? curPalette === 'tv' ? 0.00028 : 0.00014
-          : curPalette === 'tv' ? 0.00012 : 0.00007;
+          ? isTv ? 0.00028 : 0.00014
+          : isTv ? 0.00011 : 0.000065;
       const transmittance = Math.exp(-weatherBeta * rangeM);
 
-      // Zoom-amplified gyro stabilization micro-jitter + atmospheric scintillation
-      const jitterMag = (isSlewing ? 4.5 : 0.45 + curZoom * 0.24) * dpr;
-      const jitterX = (Math.sin(timeSec * 17.3) * 0.6 + Math.cos(timeSec * 29.1) * 0.4) * jitterMag;
-      const jitterY = (Math.cos(timeSec * 14.7) * 0.6 + Math.sin(timeSec * 23.8) * 0.4) * jitterMag;
+      // High-zoom optical gyro micro-vibration
+      const jitterMag = isSlewing ? 3.2 : 0.35 + curZoom * 0.18;
+      const jitterX = (Math.sin(timeSec * 18.1) * 0.6 + Math.cos(timeSec * 31.3) * 0.4) * jitterMag;
+      const jitterY = (Math.cos(timeSec * 15.2) * 0.6 + Math.sin(timeSec * 25.4) * 0.4) * jitterMag;
 
       // =========================================================================
-      // 1. REALISTIC ATMOSPHERIC SKY & MULTI-LAYER PARALLAX TERRAIN
+      // PASS 1: CONTINUOUS VOLUMETRIC fBm SKY, DRIFTING CLOUDS & THERMAL TERRAIN
       // =========================================================================
       const horizonY = Math.min(
         H * 0.84,
-        Math.max(H * 0.46, cy + (smoothElevRef.current * 2.6 * curZoom * 0.45 + 14) * dpr + jitterY)
+        Math.max(H * 0.46, cy + (smoothElevRef.current * 1.45 * (0.55 + curZoom * 0.25) + 10) + jitterY)
       );
+      const panAzm = smoothAzmRef.current * (0.42 + curZoom * 0.16);
+      const cloudDrift = timeSec * 1.1;
 
-      const skyGrad = ctx.createLinearGradient(0, 0, 0, H);
-      if (curPalette === 'whot') {
-        skyGrad.addColorStop(0, '#090c10');
-        skyGrad.addColorStop(0.58, '#171d24');
-        skyGrad.addColorStop(1, '#262d36');
-      } else if (curPalette === 'bhot') {
-        skyGrad.addColorStop(0, '#c8d0d8');
-        skyGrad.addColorStop(0.58, '#b4bdc6');
-        skyGrad.addColorStop(1, '#98a2ac');
-      } else if (curPalette === 'iron') {
-        skyGrad.addColorStop(0, '#090720');
-        skyGrad.addColorStop(0.56, '#1a1142');
-        skyGrad.addColorStop(1, '#2f1654');
-      } else if (curPalette === 'nvg') {
-        skyGrad.addColorStop(0, '#030d06');
-        skyGrad.addColorStop(0.6, '#0b2412');
-        skyGrad.addColorStop(1, '#12381c');
-      } else if (isNightTv) {
-        skyGrad.addColorStop(0, '#040507');
-        skyGrad.addColorStop(1, '#080b0f');
-      } else if (curTod === 'dusk') {
-        skyGrad.addColorStop(0, '#101824');
-        skyGrad.addColorStop(0.54, '#2b3342');
-        skyGrad.addColorStop(0.7, '#4c4648');
-        skyGrad.addColorStop(1, '#181c22');
-      } else {
-        skyGrad.addColorStop(0, '#5a738c');
-        skyGrad.addColorStop(0.56, '#96a8b8');
-        skyGrad.addColorStop(1, '#4c544b');
+      // Precompute 2 parallax ridge height profiles across x (smooth multi-frequency terrain silhouette)
+      const farRidgeY = new Float32Array(W);
+      const nearRidgeY = new Float32Array(W);
+      for (let x = 0; x < W; x++) {
+        const u = x / W;
+        const aFar = u * 3.4 + panAzm * 0.032;
+        const hFar =
+          Math.sin(aFar * 2.1) * 0.44 +
+          Math.sin(aFar * 5.2 + 1.3) * 0.28 +
+          Math.cos(aFar * 11.4 + 0.4) * 0.16 +
+          sampleFbm(x * 0.35 + panAzm * 0.6, 12) * 0.35;
+        farRidgeY[x] = horizonY - Math.max(0, hFar + 0.35) * (H * 0.14);
+
+        const aNear = u * 5.0 + panAzm * 0.056 + 2.1;
+        const hNear =
+          Math.sin(aNear * 1.9) * 0.4 +
+          Math.cos(aNear * 4.7 + 0.8) * 0.3 +
+          sampleFbm(x * 0.55 + panAzm * 1.1, 48) * 0.4;
+        nearRidgeY[x] = horizonY + H * 0.04 - Math.max(0, hNear + 0.25) * (H * 0.1);
       }
-      ctx.fillStyle = skyGrad;
-      ctx.fillRect(0, 0, W, H);
 
-      if (!isNightTv) {
-        // Soft atmospheric horizon band (inversion layer / thermal shimmer)
-        const hGlow = ctx.createLinearGradient(0, horizonY - 26 * dpr, 0, horizonY + 18 * dpr);
-        const hCol =
-          curPalette === 'bhot'
-            ? 'rgba(50,58,68,'
-            : curPalette === 'iron'
-            ? 'rgba(130,52,140,'
-            : curPalette === 'nvg'
-            ? 'rgba(52,211,153,'
-            : curPalette === 'tv' && curTod === 'dusk'
-            ? 'rgba(218,140,86,'
-            : 'rgba(180,200,220,';
-        hGlow.addColorStop(0, `${hCol}0)`);
-        hGlow.addColorStop(0.55, `${hCol}0.22)`);
-        hGlow.addColorStop(1, `${hCol}0)`);
-        ctx.fillStyle = hGlow;
-        ctx.fillRect(0, horizonY - 26 * dpr, W, 44 * dpr);
+      // Fill continuous volumetric sky/clouds + mottled thermal terrain into bgImg
+      for (let y = 0; y < H; y++) {
+        const distToHorizon = Math.abs(y - horizonY);
+        const hazeBand = Math.exp(-(distToHorizon * distToHorizon) / (H * H * 0.012));
 
-        // Two depth-layered procedural mountain ridges panning smoothly with gimbal azimuth
-        const drawRidgeLayer = (
-          parallax: number,
-          amp: number,
-          freq: number,
-          fill: string,
-          yOffset: number
-        ) => {
-          const pan = smoothAzmRef.current * parallax * (0.65 + curZoom * 0.25);
-          ctx.beginPath();
-          ctx.moveTo(0, H);
-          const steps = 64;
-          for (let i = 0; i <= steps; i++) {
-            const u = i / steps;
-            const x = u * W;
-            const angle = u * freq + pan * 0.04;
-            const ridge =
-              Math.sin(angle * 2.1) * 0.45 +
-              Math.sin(angle * 5.3 + 1.4) * 0.3 +
-              Math.cos(angle * 11.7 + 0.5) * 0.15 +
-              Math.sin(angle * 21.3) * 0.1;
-            const y = horizonY + yOffset - Math.max(0, ridge + 0.55) * amp * dpr;
-            ctx.lineTo(x, y);
+        for (let x = 0; x < W; x++) {
+          const idx = (y * W + x) * 4;
+          if (isNightTv) {
+            bgData[idx] = 4;
+            bgData[idx + 1] = 6;
+            bgData[idx + 2] = 9;
+            bgData[idx + 3] = 255;
+            continue;
           }
-          ctx.lineTo(W, H);
-          ctx.closePath();
-          ctx.fillStyle = fill;
-          ctx.fill();
-        };
 
-        const farRidgeColor =
-          curPalette === 'bhot'
-            ? 'rgba(105,114,124,0.62)'
-            : curPalette === 'iron'
-            ? 'rgba(58,24,84,0.72)'
-            : curPalette === 'nvg'
-            ? 'rgba(18,58,30,0.65)'
-            : curPalette === 'tv'
-            ? 'rgba(54,64,74,0.58)'
-            : 'rgba(34,42,52,0.72)';
+          const yFar = farRidgeY[x]!;
+          const yNear = nearRidgeY[x]!;
 
-        const nearRidgeColor =
-          curPalette === 'bhot'
-            ? 'rgba(78,86,96,0.78)'
-            : curPalette === 'iron'
-            ? 'rgba(36,16,58,0.88)'
-            : curPalette === 'nvg'
-            ? 'rgba(10,36,18,0.84)'
-            : curPalette === 'tv'
-            ? 'rgba(36,44,48,0.82)'
-            : 'rgba(20,26,34,0.88)';
+          if (y < yFar) {
+            // Sky with continuous drifting volumetric cloud strata
+            const skyFrac = Math.max(0, Math.min(1, y / Math.max(1, horizonY)));
+            const cloud = sampleFbm(
+              x * (0.28 / Math.sqrt(curZoom)) + panAzm * 0.32 + cloudDrift,
+              y * 0.46 + 18
+            );
+            const cloudWisp = Math.max(0, cloud - 0.42) * 1.65;
 
-        drawRidgeLayer(1.2, 26, 3.5, farRidgeColor, 2 * dpr);
-        drawRidgeLayer(2.1, 16, 5.2, nearRidgeColor, 10 * dpr);
-
-        // Ground thermal texture below horizon
-        const groundGrad = ctx.createLinearGradient(0, horizonY, 0, H);
-        groundGrad.addColorStop(
-          0,
-          curPalette === 'bhot'
-            ? 'rgba(72,80,88,0.5)'
-            : curPalette === 'iron'
-            ? 'rgba(42,18,64,0.65)'
-            : 'rgba(14,18,24,0.45)'
-        );
-        groundGrad.addColorStop(
-          1,
-          curPalette === 'bhot'
-            ? 'rgba(52,60,68,0.75)'
-            : curPalette === 'iron'
-            ? 'rgba(24,10,42,0.85)'
-            : 'rgba(8,11,15,0.8)'
-        );
-        ctx.fillStyle = groundGrad;
-        ctx.fillRect(0, horizonY + 4 * dpr, W, H - horizonY);
+            if (isTv) {
+              if (curTod === 'dusk') {
+                // Cinematic golden-slate dusk sky with glowing amber horizon inversion
+                const r = 18 + skyFrac * 42 + hazeBand * 68 + cloudWisp * (28 + hazeBand * 35);
+                const g = 26 + skyFrac * 36 + hazeBand * 36 + cloudWisp * (24 + hazeBand * 16);
+                const b = 42 + skyFrac * 34 + hazeBand * 12 + cloudWisp * 20;
+                bgData[idx] = Math.min(255, r);
+                bgData[idx + 1] = Math.min(255, g);
+                bgData[idx + 2] = Math.min(255, b);
+              } else {
+                // Natural telephoto daylight sky with Mie horizon haze & soft clouds
+                const r = 92 + skyFrac * 68 + hazeBand * 36 + cloudWisp * 46;
+                const g = 118 + skyFrac * 64 + hazeBand * 32 + cloudWisp * 46;
+                const b = 148 + skyFrac * 50 + hazeBand * 24 + cloudWisp * 42;
+                bgData[idx] = Math.min(255, r);
+                bgData[idx + 1] = Math.min(255, g);
+                bgData[idx + 2] = Math.min(255, b);
+              }
+            } else {
+              // Radiance grayscale for WHOT/BHOT/IRON/NVG (cold dark upper sky -> soft warm cloud strata & horizon)
+              const rad = Math.min(
+                255,
+                Math.round(10 + skyFrac * 24 + hazeBand * 18 + cloudWisp * 22)
+              );
+              bgData[idx] = rad;
+              bgData[idx + 1] = rad;
+              bgData[idx + 2] = rad;
+            }
+          } else if (y < yNear) {
+            // Far mountain range with atmospheric perspective & slope thermal mottling
+            const ridgeDepth = Math.min(1, (y - yFar) / Math.max(1, H * 0.14));
+            const tex = sampleFbm(x * 0.42 + panAzm * 0.65, y * 0.62);
+            if (isTv) {
+              const baseR = curTod === 'dusk' ? 32 : 76;
+              const baseG = curTod === 'dusk' ? 37 : 86;
+              const baseB = curTod === 'dusk' ? 46 : 94;
+              const shade = 0.72 + tex * 0.42 - ridgeDepth * 0.14;
+              bgData[idx] = Math.min(255, baseR * shade + hazeBand * 22);
+              bgData[idx + 1] = Math.min(255, baseG * shade + hazeBand * 16);
+              bgData[idx + 2] = Math.min(255, baseB * shade + hazeBand * 12);
+            } else {
+              const rad = Math.min(255, Math.round(28 + tex * 26 + hazeBand * 10 - ridgeDepth * 6));
+              bgData[idx] = rad;
+              bgData[idx + 1] = rad;
+              bgData[idx + 2] = rad;
+            }
+          } else {
+            // Foreground rolling terrain with perspective ground-texture & warm rock/foliage thermal patches
+            const groundT = Math.max(0.02, (y - horizonY + 14) / Math.max(1, H - horizonY + 14));
+            const perspScale = 0.28 / Math.max(0.14, groundT);
+            const tex1 = sampleFbm(x * 0.24 * perspScale * 0.5 + panAzm * 1.15, groundT * 42);
+            const tex2 = sampleFbm(x * 0.65 + panAzm * 1.4, y * 0.9);
+            const mottle = tex1 * 0.68 + tex2 * 0.32;
+            if (isTv) {
+              const r = (curTod === 'dusk' ? 24 : 58) * (0.62 + mottle * 0.68) * (1 - groundT * 0.22);
+              const g = (curTod === 'dusk' ? 28 : 66) * (0.64 + mottle * 0.68) * (1 - groundT * 0.22);
+              const b = (curTod === 'dusk' ? 32 : 56) * (0.6 + mottle * 0.65) * (1 - groundT * 0.22);
+              bgData[idx] = Math.min(255, r);
+              bgData[idx + 1] = Math.min(255, g);
+              bgData[idx + 2] = Math.min(255, b);
+            } else {
+              // Authentic sunlit ground thermal mottling (warm patches + cool treeline shadows)
+              const rad = Math.min(
+                255,
+                Math.max(14, Math.round(22 + mottle * 44 + (1 - groundT) * 12))
+              );
+              bgData[idx] = rad;
+              bgData[idx + 1] = rad;
+              bgData[idx + 2] = rad;
+            }
+          }
+          bgData[idx + 3] = 255;
+        }
       }
+      sCtx.putImageData(bgImg, 0, 0);
+
+      // Clear thermal conduction heat layer
+      hCtx.clearRect(0, 0, W, H);
 
       // =========================================================================
-      // 2. TRUE 3D AIRFRAME PROJECTION & RADIOMETRIC RENDERING
+      // PASS 2: VOLUMETRIC 3D AIRFRAME + THERMAL CONDUCTION HEAT BUFFER
       // =========================================================================
       const isEngaged = curTrack?.engagementStatus === 'engaged';
       const isDropped = curTrack?.state === 'dropped';
 
       if (hasTrack && !isNightTv && !isSlewing) {
-        // Real Johnson-criteria optical angular size: scales physically with zoom / range
         const opticalRangeM = rangeM / curZoom;
-        const angularScale = Math.max(0.24, Math.min(2.9, (1180 / rangeM) * Math.pow(curZoom, 0.88)));
-        const pxPerUnit = angularScale * (curExp ? 54 : 25) * dpr;
+        const angularScale = Math.max(0.24, Math.min(2.05, (1080 / rangeM) * Math.pow(curZoom, 0.82)));
+        const pxPerUnit = angularScale * (curExp ? 33 : 20);
 
-        // Progressive physical resolution transition:
-        // Distant targets (>1350m optical) appear as diffraction-limited thermal/glint point-sources;
-        // zooming to 2.5x / 5x / 8x or closing in resolves full 3D geometry!
         const pointSourceWeight =
           curZoom >= 5.0
-            ? 0.05
+            ? 0.04
             : curZoom >= 2.5
-            ? Math.max(0.08, Math.min(0.42, (opticalRangeM - 450) / 1400))
-            : Math.max(0.14, Math.min(1.0, (opticalRangeM - 420) / 1150));
+            ? Math.max(0.06, Math.min(0.38, (opticalRangeM - 480) / 1350))
+            : Math.max(0.14, Math.min(1.0, (opticalRangeM - 420) / 1100));
         const meshReveal =
           curZoom >= 5.0
             ? 1.0
             : curZoom >= 2.5
-            ? Math.max(0.84, Math.min(1.0, (1950 - opticalRangeM) / 900))
-            : Math.max(0.16, Math.min(1.0, (1800 - opticalRangeM) / 850));
+            ? Math.max(0.86, Math.min(1.0, (1950 - opticalRangeM) / 900))
+            : Math.max(0.2, Math.min(1.0, (1820 - opticalRangeM) / 860));
 
-        // Subtle aerodynamic flight bob + gimbal jitter
-        const targetX = cx + jitterX + Math.sin(timeSec * 2.1) * 1.6 * dpr;
-        const targetY = cy + jitterY + Math.cos(timeSec * 2.7) * 1.4 * dpr;
+        // Target sits at boresight + live motorized gimbal PID lag + high-zoom micro-vibration
+        const targetX = cx + jitterX + gimbalLagXRef.current;
+        const targetY = cy + jitterY + gimbalLagYRef.current;
 
         if (isEngaged || isDropped) {
-          // Kinetic Kill / Neutralization Multi-Stage Thermal Explosion & Tumbling Shrapnel
-          const pulse = 0.85 + Math.sin(timeSec * 14) * 0.15;
-          const blastR = Math.max(18, 28 * angularScale) * dpr * pulse;
-          const expGrad = ctx.createRadialGradient(targetX, targetY, 2, targetX, targetY, blastR * 1.7);
-          expGrad.addColorStop(0, 'rgba(255,255,255,0.98)');
-          expGrad.addColorStop(0.28, curPalette === 'bhot' ? 'rgba(20,24,28,0.92)' : 'rgba(255,158,44,0.9)');
-          expGrad.addColorStop(0.62, curPalette === 'bhot' ? 'rgba(80,88,96,0.45)' : 'rgba(220,56,24,0.48)');
-          expGrad.addColorStop(1, 'rgba(0,0,0,0)');
-          ctx.fillStyle = expGrad;
-          ctx.beginPath();
-          ctx.arc(targetX, targetY, blastR * 1.7, 0, Math.PI * 2);
-          ctx.fill();
+          // Multi-stage kinetic kill thermal detonation & expanding white-hot shrapnel cloud
+          const pulse = 0.88 + Math.sin(timeSec * 16) * 0.12;
+          const blastR = Math.max(14, 24 * angularScale) * pulse;
+          const drawBlast = (ctx2: CanvasRenderingContext2D, alphaMul: number) => {
+            const g = ctx2.createRadialGradient(targetX, targetY, 1, targetX, targetY, blastR * 1.8);
+            if (isTv) {
+              g.addColorStop(0, `rgba(255,252,235,${alphaMul})`);
+              g.addColorStop(0.32, `rgba(255,152,42,${0.9 * alphaMul})`);
+              g.addColorStop(0.66, `rgba(110,48,28,${0.48 * alphaMul})`);
+              g.addColorStop(1, 'rgba(0,0,0,0)');
+            } else {
+              g.addColorStop(0, `rgba(255,255,255,${alphaMul})`);
+              g.addColorStop(0.42, `rgba(235,235,235,${0.78 * alphaMul})`);
+              g.addColorStop(1, 'rgba(0,0,0,0)');
+            }
+            ctx2.fillStyle = g;
+            ctx2.beginPath();
+            ctx2.arc(targetX, targetY, blastR * 1.8, 0, Math.PI * 2);
+            ctx2.fill();
+          };
+          drawBlast(sCtx, 0.96);
+          if (!isTv) drawBlast(hCtx, 1.0);
 
-          // Hot shrapnel sparks radiating outward
-          for (let i = 0; i < 12; i++) {
-            const ang = (i / 12) * Math.PI * 2 + timeSec * 0.9;
-            const dist = ((timeSec * 28 + i * 7) % 42) * dpr * (curExp ? 1.5 : 0.85);
+          for (let i = 0; i < 14; i++) {
+            const ang = (i / 14) * Math.PI * 2 + timeSec * 1.1;
+            const dist = ((timeSec * 24 + i * 6.5) % 36) * (curExp ? 1.2 : 0.85);
             const sx = targetX + Math.cos(ang) * dist;
-            const sy = targetY + Math.sin(ang) * dist + dist * 0.18;
-            ctx.fillStyle = curPalette === 'bhot' ? '#181c22' : '#fff2c2';
-            ctx.beginPath();
-            ctx.arc(sx, sy, Math.max(1.2, 2.2 * dpr * (1 - dist / (45 * dpr))), 0, Math.PI * 2);
-            ctx.fill();
+            const sy = targetY + Math.sin(ang) * dist + dist * 0.2;
+            const rP = Math.max(1.0, 2.0 * (1 - dist / 40));
+            sCtx.fillStyle = isTv ? '#ffdc96' : '#ffffff';
+            sCtx.beginPath();
+            sCtx.arc(sx, sy, rP, 0, Math.PI * 2);
+            sCtx.fill();
+            if (!isTv) {
+              hCtx.fillStyle = 'rgba(255,255,255,0.85)';
+              hCtx.beginPath();
+              hCtx.arc(sx, sy, rP * 1.6, 0, Math.PI * 2);
+              hCtx.fill();
+            }
           }
         } else {
-          // Compute REAL 3D attitude from live track kinematics!
+          // Real 3D aircraft attitude from live kinematics
           const bearingToBase = (targetBrg + 180) % 360;
           const rawAspectDeg =
-            curTrack?.courseDeg !== undefined ? curTrack.courseDeg - bearingToBase : 22;
+            curTrack?.courseDeg !== undefined ? curTrack.courseDeg - bearingToBase : 26;
           const aspectRad = (rawAspectDeg * Math.PI) / 180;
           const closing = curTrack?.closingRateMps ?? -15;
-          if (curTrack?.courseDeg !== undefined) {
-            if (prevCourseRef.current !== undefined) {
-              let cDiff = ((curTrack.courseDeg - prevCourseRef.current + 540) % 360) - 180;
-              if (cDiff < -180) cDiff += 360;
-              const instRate = cDiff / Math.max(0.05, dt);
-              smoothTurnRateRef.current += (instRate - smoothTurnRateRef.current) * 0.14;
-            }
-            prevCourseRef.current = curTrack.courseDeg;
-          } else {
-            smoothTurnRateRef.current *= 0.9;
-          }
-          const turnRate = smoothTurnRateRef.current;
 
-          // Yaw: 0 = flying straight toward camera, +-90 deg = broadside profile
-          const modelYaw = aspectRad + Math.sin(timeSec * 0.9) * 0.08;
-          // Pitch: FPV strikers pitch forward aggressively (~28 deg nose-down dive); quads hover flatter; elevation tilts view
+          const modelYaw = aspectRad + Math.sin(timeSec * 0.85) * 0.07;
           const basePitch =
             curAirframe === 'fpv_kamikaze' || curAirframe === 'fpv_fiber'
-              ? 0.42 + (closing < -24 ? 0.16 : 0)
+              ? 0.4 + (closing < -24 ? 0.16 : 0)
               : curAirframe === 'fixed_wing_recon' || curAirframe === 'decoy_drone'
-              ? 0.22
+              ? 0.2
               : 0.28;
           const modelPitch = basePitch + Math.min(0.32, (smoothElevRef.current * Math.PI) / 180);
-          // Aerodynamic bank/roll directly driven by live turn rate!
           const modelRoll =
-            Math.max(-0.62, Math.min(0.62, (turnRate / 35) * 0.48)) +
-            Math.sin(timeSec * 1.8) * 0.04;
+            Math.max(-0.62, Math.min(0.62, (turnRate / 34) * 0.5)) +
+            Math.sin(timeSec * 1.7) * 0.04;
 
           const prims = buildAirframeModel3D(curAirframe, timeSec);
-          const camDist = 7.5;
+          const camDist = 7.4;
 
           const project = (p: Vec3): { sx: number; sy: number; depth: number; scale: number } => {
             const r = rotatePoint3D(p, modelYaw, modelPitch, modelRoll);
@@ -1108,7 +1221,6 @@ export function FlirOpticsCanvas({
             };
           };
 
-          // Sort primitives back-to-front (Painter's algorithm) for clean 3D occlusion
           const sorted = prims
             .map((prim) => {
               let avgZ = 0;
@@ -1123,151 +1235,171 @@ export function FlirOpticsCanvas({
             })
             .sort((a, b) => b.avgZ - a.avgZ);
 
-          // Apply optical diffraction blur + autofocus hunting blur
+          // Optical PSF diffraction softness + zoom autofocus hunting blur (NEVER crisp game vectors!)
           const mtfBlur =
-            (curEo.level === 'identify' ? 0 : curEo.level === 'recognize' ? 0.35 : 0.85) +
-            (1 - transmittance) * 1.6 +
-            focusLagRef.current * 2.8;
+            0.25 +
+            (curEo.level === 'identify' ? 0.08 : curEo.level === 'recognize' ? 0.35 : 0.78) +
+            (1 - transmittance) * 1.1 +
+            focusLagRef.current * 2.0;
 
-          ctx.save();
-          if (mtfBlur > 0.2) {
-            ctx.filter = `blur(${Math.min(4.2, mtfBlur).toFixed(2)}px)`;
+          sCtx.save();
+          if (mtfBlur > 0.25) {
+            sCtx.filter = `blur(${Math.min(3.4, mtfBlur).toFixed(2)}px)`;
           }
-          ctx.globalAlpha = Math.max(0.25, meshReveal);
+          sCtx.globalAlpha = Math.max(0.28, meshReveal);
+
+          // Natural TV directional lighting helper
+          const tvSkyR = curTod === 'dusk' ? 54 : 138;
+          const tvSkyG = curTod === 'dusk' ? 58 : 152;
+          const tvSkyB = curTod === 'dusk' ? 72 : 168;
+          const tvGain = curTod === 'dusk' ? 0.78 : 1.02;
+
+          const getFillStyle = (
+            tempC: number,
+            albedo: number,
+            shade: number,
+            rgbHint?: [number, number, number]
+          ): string => {
+            if (isTv) {
+              const atten = Math.max(0.24, transmittance);
+              const baseR = rgbHint ? rgbHint[0] : Math.round(albedo * 215);
+              const baseG = rgbHint ? rgbHint[1] : Math.round(albedo * 218);
+              const baseB = rgbHint ? rgbHint[2] : Math.round(albedo * 224);
+              const lit = (0.36 + 0.64 * shade) * tvGain;
+              const r = Math.round(tvSkyR * (1 - atten) + baseR * lit * atten);
+              const g = Math.round(tvSkyG * (1 - atten) + baseG * lit * atten);
+              const b = Math.round(tvSkyB * (1 - atten) + baseB * lit * atten);
+              return `rgb(${r},${g},${b})`;
+            }
+            if (curPalette === 'nvg') {
+              const radT = tempToRadiance255(tempC, ambientC, shade, transmittance);
+              const opt = Math.round((28 + albedo * 198 * (0.45 + shade * 0.55)) * Math.max(0.3, transmittance));
+              const v = Math.min(255, Math.round(opt * 0.64 + radT * 0.42));
+              return `rgb(${v},${v},${v})`;
+            }
+            const v = tempToRadiance255(tempC, ambientC, shade, transmittance);
+            return `rgb(${v},${v},${v})`;
+          };
 
           for (const { prim } of sorted) {
             if (prim.kind === 'poly') {
               const projected = prim.pts.map(project);
               if (projected.length < 3) continue;
-              // Compute simple directional lighting from upper-left sun/sky vector
               const e1x = projected[1]!.sx - projected[0]!.sx;
               const e1y = projected[1]!.sy - projected[0]!.sy;
               const e2x = projected[2]!.sx - projected[0]!.sx;
               const e2y = projected[2]!.sy - projected[0]!.sy;
               const cross = e1x * e2y - e1y * e2x;
-              const shade = Math.max(0.32, Math.min(1, 0.62 + Math.sign(cross) * 0.24));
+              const shade = Math.max(0.3, Math.min(1, 0.62 + Math.sign(cross) * 0.26));
 
-              const [r, g, b] = sampleRadiometricColor(
-                curPalette,
-                prim.tempC,
-                prim.albedo,
-                ambientC,
-                shade,
-                transmittance,
-                curTod,
-                prim.rgb
-              );
-              ctx.beginPath();
-              ctx.moveTo(projected[0]!.sx, projected[0]!.sy);
+              sCtx.beginPath();
+              sCtx.moveTo(projected[0]!.sx, projected[0]!.sy);
               for (let i = 1; i < projected.length; i++) {
-                ctx.lineTo(projected[i]!.sx, projected[i]!.sy);
+                sCtx.lineTo(projected[i]!.sx, projected[i]!.sy);
               }
-              ctx.closePath();
-              ctx.fillStyle = `rgb(${r},${g},${b})`;
-              ctx.fill();
-              ctx.strokeStyle = `rgba(${Math.min(255, r + 28)},${Math.min(255, g + 28)},${Math.min(255, b + 28)},0.55)`;
-              ctx.lineWidth = (prim.strokeWidth ?? 0.9) * dpr;
-              ctx.stroke();
+              sCtx.closePath();
+              // Pure volumetric shaded fill — ZERO cartoonish bright vector outlines!
+              sCtx.fillStyle = getFillStyle(prim.tempC, prim.albedo, shade, prim.rgb);
+              sCtx.fill();
 
-              if (prim.glow && curPalette !== 'tv') {
+              // Feed warm/hot polygon surfaces into the Gaussian thermal conduction buffer
+              if (!isTv && prim.tempC > ambientC + 26) {
                 const cxP = projected.reduce((s, p) => s + p.sx, 0) / projected.length;
                 const cyP = projected.reduce((s, p) => s + p.sy, 0) / projected.length;
-                const gr = Math.max(8, pxPerUnit * 0.45 * prim.glow);
-                const gGrad = ctx.createRadialGradient(cxP, cyP, 1, cxP, cyP, gr);
-                gGrad.addColorStop(0, `rgba(${r},${g},${b},0.55)`);
-                gGrad.addColorStop(1, `rgba(${r},${g},${b},0)`);
-                ctx.fillStyle = gGrad;
-                ctx.beginPath();
-                ctx.arc(cxP, cyP, gr, 0, Math.PI * 2);
-                ctx.fill();
+                const heatStrength = Math.min(1, (prim.tempC - ambientC - 22) / 95);
+                const gr = Math.max(5, pxPerUnit * (0.42 + (prim.glow ?? 0.3) * 0.4));
+                const gGrad = hCtx.createRadialGradient(cxP, cyP, 0.5, cxP, cyP, gr);
+                gGrad.addColorStop(0, `rgba(255,255,255,${(0.75 * heatStrength).toFixed(2)})`);
+                gGrad.addColorStop(1, 'rgba(255,255,255,0)');
+                hCtx.fillStyle = gGrad;
+                hCtx.beginPath();
+                hCtx.arc(cxP, cyP, gr, 0, Math.PI * 2);
+                hCtx.fill();
               }
             } else if (prim.kind === 'line') {
               const pa = project(prim.a);
               const pb = project(prim.b);
-              const [r, g, b] = sampleRadiometricColor(
-                curPalette,
-                prim.tempC,
-                prim.albedo,
-                ambientC,
-                0.76,
-                transmittance,
-                curTod,
-                prim.rgb
-              );
-              ctx.beginPath();
-              ctx.moveTo(pa.sx, pa.sy);
-              ctx.lineTo(pb.sx, pb.sy);
-              ctx.strokeStyle = `rgb(${r},${g},${b})`;
-              ctx.lineWidth = Math.max(1.1, prim.width * angularScale * (curExp ? 0.95 : 0.58) * dpr);
-              ctx.lineCap = 'round';
-              ctx.stroke();
+              sCtx.beginPath();
+              sCtx.moveTo(pa.sx, pa.sy);
+              sCtx.lineTo(pb.sx, pb.sy);
+              sCtx.strokeStyle = getFillStyle(prim.tempC, prim.albedo, 0.74, prim.rgb);
+              sCtx.lineWidth = Math.max(0.9, prim.width * angularScale * (curExp ? 0.7 : 0.5));
+              sCtx.lineCap = 'round';
+              sCtx.stroke();
             } else if (prim.kind === 'sphere') {
               const pc = project(prim.c);
-              const radPx = Math.max(1.6, prim.r * pxPerUnit * pc.scale);
-              const [r, g, b] = sampleRadiometricColor(
-                curPalette,
-                prim.tempC,
-                prim.albedo,
-                ambientC,
-                0.92,
-                transmittance,
-                curTod,
-                prim.rgb
-              );
-
-              // Thermal optical blooming halo for hot motors, IC exhaust, and decoy flares
-              if (prim.glow && (curPalette !== 'tv' || prim.tempC > 200)) {
-                const haloR = radPx * (2.2 + prim.glow * 1.4);
-                const hGrad = ctx.createRadialGradient(pc.sx, pc.sy, radPx * 0.25, pc.sx, pc.sy, haloR);
-                hGrad.addColorStop(0, `rgba(${r},${g},${b},0.72)`);
-                hGrad.addColorStop(0.45, `rgba(${r},${g},${b},0.22)`);
-                hGrad.addColorStop(1, `rgba(${r},${g},${b},0)`);
-                ctx.fillStyle = hGrad;
-                ctx.beginPath();
-                ctx.arc(pc.sx, pc.sy, haloR, 0, Math.PI * 2);
-                ctx.fill();
+              const radPx = Math.max(1.3, prim.r * pxPerUnit * pc.scale);
+              if (prim.softPlume) {
+                // Ultra-soft feathered translucent exhaust/smoke wisp (zero hard sphere outline!)
+                const plumeR = radPx * 1.9;
+                const pGrad = sCtx.createRadialGradient(pc.sx, pc.sy, 0.2, pc.sx, pc.sy, plumeR);
+                const heatAlpha = Math.max(0.08, Math.min(0.42, ((prim.tempC - ambientC) / 140) * transmittance));
+                if (isTv) {
+                  pGrad.addColorStop(0, `rgba(175,180,186,${(heatAlpha * 0.65).toFixed(2)})`);
+                  pGrad.addColorStop(1, 'rgba(175,180,186,0)');
+                } else {
+                  pGrad.addColorStop(0, `rgba(235,235,235,${heatAlpha.toFixed(2)})`);
+                  pGrad.addColorStop(0.5, `rgba(195,195,195,${(heatAlpha * 0.4).toFixed(2)})`);
+                  pGrad.addColorStop(1, 'rgba(160,160,160,0)');
+                }
+                sCtx.fillStyle = pGrad;
+                sCtx.beginPath();
+                sCtx.arc(pc.sx, pc.sy, plumeR, 0, Math.PI * 2);
+                sCtx.fill();
+              } else {
+                // Soft shaded 3D sphere gradient (upper-left highlight -> ambient falloff)
+                const fillGrad = sCtx.createRadialGradient(
+                  pc.sx - radPx * 0.25,
+                  pc.sy - radPx * 0.25,
+                  radPx * 0.1,
+                  pc.sx,
+                  pc.sy,
+                  radPx
+                );
+                fillGrad.addColorStop(0, getFillStyle(prim.tempC, prim.albedo, 1.0, prim.rgb));
+                fillGrad.addColorStop(1, getFillStyle(prim.tempC - 8, prim.albedo * 0.78, 0.48, prim.rgb));
+                sCtx.fillStyle = fillGrad;
+                sCtx.beginPath();
+                sCtx.arc(pc.sx, pc.sy, radPx, 0, Math.PI * 2);
+                sCtx.fill();
               }
 
-              ctx.fillStyle = `rgb(${r},${g},${b})`;
-              ctx.beginPath();
-              ctx.arc(pc.sx, pc.sy, radPx, 0, Math.PI * 2);
-              ctx.fill();
+              // Feed hot motors, IC exhaust, and pyrotechnic flares into thermal diffusion buffer
+              if ((!isTv && prim.tempC > ambientC + 20) || (isTv && prim.tempC > 220)) {
+                const heatStrength = Math.min(1, (prim.tempC - ambientC - 16) / 80) * (prim.softPlume ? 0.42 : 1.0);
+                const haloR = Math.max(4, radPx * (2.2 + (prim.glow ?? 0.5) * 1.35));
+                const hGrad = hCtx.createRadialGradient(pc.sx, pc.sy, radPx * 0.2, pc.sx, pc.sy, haloR);
+                const col = isTv ? '255,215,135' : '255,255,255';
+                hGrad.addColorStop(0, `rgba(${col},${(0.88 * heatStrength * transmittance).toFixed(2)})`);
+                hGrad.addColorStop(0.45, `rgba(${col},${(0.32 * heatStrength * transmittance).toFixed(2)})`);
+                hGrad.addColorStop(1, `rgba(${col},0)`);
+                hCtx.fillStyle = hGrad;
+                hCtx.beginPath();
+                hCtx.arc(pc.sx, pc.sy, haloR, 0, Math.PI * 2);
+                hCtx.fill();
+              }
             } else if (prim.kind === 'rotor') {
-              // Project a true 3D rotor disc ring + spinning blade motion-blur streaks
+              // Subtle aerodynamic translucent motion-blurred prop disc (no hard vector wire ring!)
               const segments = 14;
               const ringPts: { sx: number; sy: number }[] = [];
               for (let k = 0; k < segments; k++) {
                 const ang = (k / segments) * Math.PI * 2;
-                const pt = project({
-                  x: prim.c.x + Math.cos(ang) * prim.r,
-                  y: prim.c.y,
-                  z: prim.c.z + Math.sin(ang) * prim.r,
-                });
-                ringPts.push(pt);
+                ringPts.push(
+                  project({
+                    x: prim.c.x + Math.cos(ang) * prim.r,
+                    y: prim.c.y,
+                    z: prim.c.z + Math.sin(ang) * prim.r,
+                  })
+                );
               }
-              const [r, g, b] = sampleRadiometricColor(
-                curPalette,
-                prim.tempC,
-                prim.albedo,
-                ambientC,
-                0.7,
-                transmittance,
-                curTod
-              );
-              ctx.beginPath();
-              ctx.moveTo(ringPts[0]!.sx, ringPts[0]!.sy);
-              for (let k = 1; k < ringPts.length; k++) {
-                ctx.lineTo(ringPts[k]!.sx, ringPts[k]!.sy);
-              }
-              ctx.closePath();
-              // Translucent aerodynamic rotor blur disc fill + crisp leading edge
-              ctx.fillStyle = `rgba(${r},${g},${b},0.12)`;
-              ctx.fill();
-              ctx.strokeStyle = `rgba(${r},${g},${b},0.34)`;
-              ctx.lineWidth = Math.max(0.8, 1.0 * dpr);
-              ctx.stroke();
+              sCtx.beginPath();
+              sCtx.moveTo(ringPts[0]!.sx, ringPts[0]!.sy);
+              for (let k = 1; k < ringPts.length; k++) sCtx.lineTo(ringPts[k]!.sx, ringPts[k]!.sy);
+              sCtx.closePath();
+              sCtx.fillStyle = isTv ? 'rgba(180,192,204,0.12)' : 'rgba(148,148,148,0.14)';
+              sCtx.fill();
 
-              // 3 spinning blade motion-blur streaks
+              // Soft motion-blurred strobing blade streaks
               const centerP = project(prim.c);
               for (let bl = 0; bl < 3; bl++) {
                 const a = prim.spinPhase + (bl * Math.PI * 2) / 3;
@@ -1276,152 +1408,200 @@ export function FlirOpticsCanvas({
                   y: prim.c.y,
                   z: prim.c.z + Math.sin(a) * prim.r,
                 });
-                ctx.beginPath();
-                ctx.moveTo(centerP.sx, centerP.sy);
-                ctx.lineTo(tipP.sx, tipP.sy);
-                ctx.strokeStyle = `rgba(${r},${g},${b},0.28)`;
-                ctx.lineWidth = Math.max(1.0, 1.8 * dpr);
-                ctx.stroke();
+                sCtx.beginPath();
+                sCtx.moveTo(centerP.sx, centerP.sy);
+                sCtx.lineTo(tipP.sx, tipP.sy);
+                sCtx.strokeStyle = isTv ? 'rgba(195,205,214,0.22)' : 'rgba(175,175,175,0.22)';
+                sCtx.lineWidth = Math.max(0.8, 1.3 * angularScale * 0.5);
+                sCtx.stroke();
               }
             }
           }
-          ctx.restore();
+          sCtx.restore();
 
-          // Diffraction-limited distant point-source beacon (real military FLIR long-range hot spot)
+          // Composite Gaussian-diffused thermal heat conduction & optical halation onto sensor buffer!
+          sCtx.save();
+          sCtx.filter = `blur(${(curExp ? 3.2 : 2.2).toFixed(1)}px)`;
+          sCtx.globalCompositeOperation = 'screen';
+          sCtx.globalAlpha = isTv ? 0.7 : 0.85;
+          sCtx.drawImage(heatCanvas, 0, 0);
+          sCtx.restore();
+
+          // Long-range diffraction-limited point-source signature (realistic distant FLIR hot-spot!)
           if (pointSourceWeight > 0.08) {
-            const [br, bg, bb] = sampleRadiometricColor(
-              curPalette,
-              curAirframe === 'decoy_drone' ? 280 : curAirframe === 'bird' ? 42 : 95,
-              0.9,
-              ambientC,
-              1.0,
-              transmittance,
-              curTod
-            );
-            const beaconR = Math.max(10, 22 * Math.min(1.4, angularScale)) * dpr;
-            const bGrad = ctx.createRadialGradient(targetX, targetY, 1, targetX, targetY, beaconR);
-            bGrad.addColorStop(0, `rgba(${br},${bg},${bb},${(0.95 * pointSourceWeight).toFixed(2)})`);
-            bGrad.addColorStop(0.35, `rgba(${br},${bg},${bb},${(0.4 * pointSourceWeight).toFixed(2)})`);
-            bGrad.addColorStop(1, `rgba(${br},${bg},${bb},0)`);
-            ctx.fillStyle = bGrad;
-            ctx.beginPath();
-            ctx.arc(targetX, targetY, beaconR, 0, Math.PI * 2);
-            ctx.fill();
+            const beaconR = Math.max(6, 15 * Math.min(1.4, angularScale));
+            const bGrad = sCtx.createRadialGradient(targetX, targetY, 0.5, targetX, targetY, beaconR);
+            const col = isTv ? '220,228,236' : '255,255,255';
+            bGrad.addColorStop(0, `rgba(${col},${(0.92 * pointSourceWeight * transmittance).toFixed(2)})`);
+            bGrad.addColorStop(0.38, `rgba(${col},${(0.36 * pointSourceWeight * transmittance).toFixed(2)})`);
+            bGrad.addColorStop(1, `rgba(${col},0)`);
+            sCtx.fillStyle = bGrad;
+            sCtx.beginPath();
+            sCtx.arc(targetX, targetY, beaconR, 0, Math.PI * 2);
+            sCtx.fill();
           }
         }
       }
 
-      // =========================================================================
-      // 3. WEATHER EFFECTS (RAIN STREAKS / FOG VEILING / SLEW MOTION BLUR)
-      // =========================================================================
+      // Weather streaks (rain) & atmospheric fog veiling directly inside sensor buffer
       if (curWeather === 'rain' && !isNightTv) {
-        ctx.strokeStyle =
-          curPalette === 'bhot' ? 'rgba(40,48,56,0.22)' : 'rgba(220,235,248,0.18)';
-        ctx.lineWidth = 1 * dpr;
-        for (const p of particles) {
-          const px = ((p.x + timeSec * 0.14) % 1) * W;
+        sCtx.strokeStyle = isTv ? 'rgba(210,224,238,0.2)' : 'rgba(180,180,180,0.18)';
+        sCtx.lineWidth = 0.85;
+        for (const p of rainDrops) {
+          const px = ((p.x + timeSec * 0.15) % 1) * W;
           const py = ((p.y + timeSec * p.speed * 1.55) % 1) * H;
-          ctx.beginPath();
-          ctx.moveTo(px, py);
-          ctx.lineTo(px - 4 * dpr, py + p.len * H);
-          ctx.stroke();
+          sCtx.beginPath();
+          sCtx.moveTo(px, py);
+          sCtx.lineTo(px - 2.6, py + p.len * H);
+          sCtx.stroke();
         }
       } else if (curWeather === 'fog' || curWeather === 'haze') {
-        const fogAlpha = curWeather === 'fog' ? (curPalette === 'tv' ? 0.34 : 0.14) : 0.12;
-        ctx.fillStyle =
-          curPalette === 'bhot'
-            ? `rgba(175,184,192,${fogAlpha})`
-            : curPalette === 'nvg'
-            ? `rgba(22,68,36,${fogAlpha})`
-            : curPalette === 'iron'
-            ? `rgba(48,26,82,${fogAlpha})`
-            : `rgba(140,154,168,${fogAlpha})`;
-        ctx.fillRect(0, 0, W, H);
+        const fogAlpha = curWeather === 'fog' ? (isTv ? 0.34 : 0.16) : 0.11;
+        sCtx.fillStyle = isTv ? `rgba(148,162,174,${fogAlpha})` : `rgba(88,88,88,${fogAlpha})`;
+        sCtx.fillRect(0, 0, W, H);
       }
 
       if (isSlewing) {
-        // Horizontal gimbal slew motion-blur streaks
-        ctx.fillStyle =
-          curPalette === 'bhot' ? 'rgba(60,68,76,0.12)' : 'rgba(255,255,255,0.06)';
+        sCtx.fillStyle = 'rgba(255,255,255,0.08)';
         for (let s = 0; s < 14; s++) {
           const sy = ((s * 67 + Math.floor(timeSec * 120)) % 100) * 0.01 * H;
-          ctx.fillRect(0, sy, W, 1.5 * dpr);
+          sCtx.fillRect(0, sy, W, 1.2);
         }
       }
 
       // =========================================================================
-      // 4. REAL MICROBOLOMETER FPN, SHOT NOISE, SCANLINES & OPTICAL VIGNETTE
+      // PASS 3: PER-PIXEL SENSOR LUT, FPN, HEAT-MIRAGE, CHROMATIC ABERRATION & NOISE
       // =========================================================================
-      // Subtle microbolometer Fixed-Pattern vertical readout columns (IR modes)
-      if (curPalette === 'whot' || curPalette === 'bhot' || curPalette === 'iron') {
-        const colW = W / fpnCols.length;
-        for (let i = 0; i < fpnCols.length; i += 2) {
-          const bias = fpnCols[i]!;
-          if (Math.abs(bias) < 2.2) continue;
-          ctx.fillStyle =
-            bias > 0
-              ? `rgba(255,255,255,${(Math.abs(bias) * 0.0028).toFixed(4)})`
-              : `rgba(0,0,0,${(Math.abs(bias) * 0.0032).toFixed(4)})`;
-          ctx.fillRect(i * colW, 0, colW, H);
+      const frame = sCtx.getImageData(0, 0, W, H);
+      const px = frame.data;
+      copyBuf.set(px);
+
+      const lut =
+        curPalette === 'whot'
+          ? LUT_WHOT
+          : curPalette === 'bhot'
+          ? LUT_BHOT
+          : curPalette === 'iron'
+          ? LUT_IRON
+          : LUT_NVG;
+
+      let noiseSeed = ((Math.floor(now * 0.045) * 1664525 + 1013904223) >>> 0);
+      const noiseAmp = isNightTv
+        ? 18
+        : curPalette === 'nvg'
+        ? 22
+        : isIrMode
+        ? 11
+        : 6.5;
+
+      const invCx = 1 / cx;
+      const invCy = 1 / cy;
+
+      for (let y = 0; y < H; y++) {
+        const dyNorm = (y - cy) * invCy;
+        const dy2 = dyNorm * dyNorm;
+        // Subtle atmospheric horizon heat-mirage sinusoidal horizontal shimmer
+        const distHor = Math.abs(y - horizonY);
+        const mirageShift =
+          distHor < 14 && !isNightTv
+            ? Math.round(Math.sin(y * 0.85 + timeSec * 11.5) * (1 - distHor / 14) * 1.4)
+            : 0;
+        const scanMul = (y & 1) === 0 ? 1.0 : 0.945;
+
+        for (let x = 0; x < W; x++) {
+          const sx = Math.max(0, Math.min(W - 1, x + mirageShift));
+          const srcIdx = (y * W + sx) * 4;
+          const dstIdx = (y * W + x) * 4;
+
+          noiseSeed = (Math.imul(noiseSeed, 1664525) + 1013904223) >>> 0;
+          const n = (((noiseSeed >>> 24) & 0xff) * (1 / 255) - 0.5) * 2 * noiseAmp;
+
+          const dxNorm = (x - cx) * invCx;
+          const r2 = dxNorm * dxNorm + dy2;
+
+          if (isTv) {
+            // Telephoto lateral chromatic aberration (subtle R/B optical shift near outer edges)
+            const caShift = r2 > 0.25 ? Math.round(dxNorm * 1.15) : 0;
+            const rx = Math.max(0, Math.min(W - 1, sx + caShift));
+            const bx = Math.max(0, Math.min(W - 1, sx - caShift));
+            const rVal = copyBuf[(y * W + rx) * 4]!;
+            const gVal = copyBuf[srcIdx + 1]!;
+            const bVal = copyBuf[(y * W + bx) * 4 + 2]!;
+
+            const vig = Math.max(0.45, 1 - r2 * 0.26) * scanMul;
+            px[dstIdx] = Math.max(0, Math.min(255, (rVal + n) * vig));
+            px[dstIdx + 1] = Math.max(0, Math.min(255, (gVal + n) * vig));
+            px[dstIdx + 2] = Math.max(0, Math.min(255, (bVal + n) * vig));
+          } else {
+            // Radiometric / Image Intensifier LUT mapping + FPN vertical column bias
+            const baseLuma = copyBuf[srcIdx]!;
+            const fpn = isIrMode ? fpnCols[x]! : 0;
+            const rawLuma = Math.max(0, Math.min(255, Math.round(baseLuma + fpn + n)));
+            const lIdx = rawLuma * 3;
+
+            let r = lut[lIdx]!;
+            let g = lut[lIdx + 1]!;
+            let b = lut[lIdx + 2]!;
+
+            // Authentic optical tube circular aperture mask in Gen-3 NVG vs subtle lens vignette in LWIR
+            if (curPalette === 'nvg') {
+              const tubeR = Math.sqrt(dxNorm * dxNorm * 1.45 + dy2);
+              const tubeMask =
+                tubeR < 0.76 ? 1.0 : tubeR < 1.04 ? Math.max(0.06, 1 - (tubeR - 0.76) / 0.28) : 0.05;
+              const m = tubeMask * scanMul;
+              r *= m;
+              g *= m;
+              b *= m;
+            } else {
+              const vig = Math.max(0.58, 1 - r2 * 0.2) * scanMul;
+              r *= vig;
+              g *= vig;
+              b *= vig;
+            }
+
+            px[dstIdx] = r;
+            px[dstIdx + 1] = g;
+            px[dstIdx + 2] = b;
+          }
+          px[dstIdx + 3] = 255;
         }
       }
 
-      // Real-time dynamic sensor shot noise / NVG scintillation
-      if (noiseCtx) {
-        const img = noiseCtx.createImageData(128, 72);
-        const data = img.data;
-        const grainStrength =
-          isNightTv ? 42 : curPalette === 'nvg' ? 38 : curPalette === 'tv' ? 14 : 22;
-        const seedTick = Math.floor(now * 0.03);
-        let s = (seedTick * 1664525 + 1013904223) >>> 0;
-        for (let i = 0; i < data.length; i += 4) {
-          s = (Math.imul(s, 1664525) + 1013904223) >>> 0;
-          const n = (s >>> 24) & 0xff;
-          data[i] = curPalette === 'nvg' ? Math.round(n * 0.3) : n;
-          data[i + 1] = n;
-          data[i + 2] = curPalette === 'nvg' ? Math.round(n * 0.35) : n;
-          data[i + 3] = grainStrength;
+      // Inject 10 realistic microbolometer warm/dead sensor pixels in LWIR modes
+      if (isIrMode) {
+        for (const dp of deadPixels) {
+          const i = (dp.y * W + dp.x) * 4;
+          const shift = curPalette === 'bhot' ? -dp.bias : dp.bias;
+          px[i] = Math.max(0, Math.min(255, px[i]! + shift));
+          px[i + 1] = Math.max(0, Math.min(255, px[i + 1]! + shift));
+          px[i + 2] = Math.max(0, Math.min(255, px[i + 2]! + shift));
         }
-        noiseCtx.putImageData(img, 0, 0);
-        ctx.save();
-        ctx.globalCompositeOperation = 'overlay';
-        ctx.drawImage(noiseCanvas, 0, 0, W, H);
-        ctx.restore();
       }
 
-      // Subtle CRT / sensor interlace scanlines
-      ctx.fillStyle = 'rgba(0,0,0,0.09)';
-      const scanStep = Math.max(2, Math.round(2.5 * dpr));
-      for (let y = 0; y < H; y += scanStep) {
-        ctx.fillRect(0, y, W, 1);
-      }
+      sCtx.putImageData(frame, 0, 0);
 
-      // Lens Vignette (stronger circular optical tube mask in Gen-3 NVG mode)
-      const vig = ctx.createRadialGradient(
-        cx,
-        cy,
-        Math.min(W, H) * (curPalette === 'nvg' ? 0.34 : 0.44),
-        cx,
-        cy,
-        Math.max(W, H) * (curPalette === 'nvg' ? 0.62 : 0.72)
-      );
-      vig.addColorStop(0, 'rgba(0,0,0,0)');
-      vig.addColorStop(1, curPalette === 'nvg' ? 'rgba(1,8,3,0.88)' : 'rgba(0,0,0,0.46)');
-      ctx.fillStyle = vig;
-      ctx.fillRect(0, 0, W, H);
+      // =========================================================================
+      // PASS 4: BLIT NATIVE SENSOR BUFFER TO DISPLAY VIEWPORT + NUC SHUTTER CYCLE
+      // =========================================================================
+      const outW = canvas.width;
+      const outH = canvas.height;
+      outCtx.imageSmoothingEnabled = true;
+      outCtx.imageSmoothingQuality = 'high';
+      outCtx.drawImage(sceneCanvas, 0, 0, outW, outH);
 
-      // NUC Mechanical Shutter Calibration Flash (authentic 210ms FLIR shutter cycle)
+      // Mechanical NUC shutter calibration flash (215ms authentic FLIR flag closure)
       if (now < nucUntilRef.current) {
-        const rem = (nucUntilRef.current - now) / 210;
-        ctx.fillStyle =
+        const rem = (nucUntilRef.current - now) / 215;
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        outCtx.fillStyle =
           curPalette === 'bhot'
-            ? `rgba(175,182,190,${(0.75 * rem).toFixed(2)})`
-            : `rgba(24,28,34,${(0.82 * rem).toFixed(2)})`;
-        ctx.fillRect(0, 0, W, H);
-        ctx.fillStyle = curPalette === 'bhot' ? '#111418' : '#4ade80';
-        ctx.font = `700 ${Math.round(11 * dpr)}px ui-monospace, monospace`;
-        ctx.textAlign = 'center';
-        ctx.fillText('NUC // SHUTTER CALIBRATING', cx, cy + 4 * dpr);
+            ? `rgba(178,186,194,${(0.76 * rem).toFixed(2)})`
+            : `rgba(20,24,30,${(0.84 * rem).toFixed(2)})`;
+        outCtx.fillRect(0, 0, outW, outH);
+        outCtx.fillStyle = curPalette === 'bhot' ? '#101418' : '#4ade80';
+        outCtx.font = `700 ${Math.round(10.5 * dpr)}px ui-monospace, monospace`;
+        outCtx.textAlign = 'center';
+        outCtx.fillText('NUC // SHUTTER CALIBRATING', outW * 0.5, outH * 0.5 + 4 * dpr);
       }
 
       rafId = window.requestAnimationFrame(drawFrame);

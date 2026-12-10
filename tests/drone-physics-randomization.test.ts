@@ -195,4 +195,66 @@ describe('Upgraded 3D Drone Physics & Full 360° Mission Randomization', () => {
     expect(minRange).toBeGreaterThan(750);
     expect(minRange).toBeLessThan(1400);
   });
+
+  it('ingress_curved_arc sweeps through curved multi-waypoints before terminal commit', () => {
+    const actor = createActor(
+      5,
+      'fpv_kamikaze',
+      vec3(0, 3200, 65),
+      {
+        type: 'ingress_curved_arc',
+        waypoints: [vec3(1500, 1800, 65), vec3(1350, 450, 105)],
+        waypointIndex: 0,
+        targetPos: vec3(0, 0, 14),
+        headingDeg: 135,
+        weaveAmplitudeDeg: 10,
+        weavePhaseRad: 0.4,
+        cruiseAltM: 65,
+        popupAltM: 105,
+        diveAltM: 14,
+        maxTurnRateDegPerSec: 48,
+        elapsedSec: 0,
+      },
+      30
+    );
+
+    const rng = new Rng('curved-arc-test');
+    let hitAsset = false;
+    let maxX = 0;
+    let maxZ = 0;
+
+    for (let tick = 0; tick < 3600 && actor.state === 'active'; tick++) {
+      updateActorBehaviour(actor, 0.05, tick, rng, () => {
+        hitAsset = true;
+      });
+      maxX = Math.max(maxX, actor.pos.x);
+      maxZ = Math.max(maxZ, actor.pos.z);
+    }
+
+    expect(maxX).toBeGreaterThan(950);
+    expect(maxZ).toBeGreaterThan(85);
+    expect(hitAsset).toBe(true);
+  });
+
+  it('randomizes 360° spawn positions and terrain across all live:* UI scenarios', () => {
+    const liveIds = ['live:dawn_intrusion', 'live:ridge_runner', 'live:city_edge_night'] as const;
+    for (const scId of liveIds) {
+      const hashes = new Set<string>();
+      for (const seed of ['alpha-1', 'beta-2', 'gamma-3', 'delta-4']) {
+        const eng = new Engine(seed, scId);
+        for (let t = 0; t < 400; t++) eng.step();
+        hashes.add(eng.getHash());
+      }
+      expect(hashes.size).toBe(4);
+
+      // Bit-exact repeatability for a given seed
+      const eng1 = new Engine('repeat-check-7', scId);
+      const eng2 = new Engine('repeat-check-7', scId);
+      for (let t = 0; t < 400; t++) {
+        eng1.step();
+        eng2.step();
+      }
+      expect(eng1.getHash()).toBe(eng2.getHash());
+    }
+  });
 });

@@ -14,6 +14,7 @@ export interface ScenarioSpawnSchedule {
     | 'ingress_direct'
     | 'ingress_evasive'
     | 'ingress_flank'
+    | 'ingress_curved_arc'
     | 'orbit_recon'
     | 'decoy_feint';
   speed: number;
@@ -29,6 +30,8 @@ export interface ScenarioSpawnSchedule {
   diveAltM?: number;
   maxTurnRateDegPerSec?: number;
   flankWaypoint?: Vec3;
+  arcWaypoints?: Vec3[];
+  popupAltM?: number;
   orbitRadiusM?: number;
   orbitDirection?: 1 | -1;
   breakawayRangeM?: number;
@@ -139,6 +142,32 @@ export function spawnScheduledActor(
         cruiseAltM: schedule.pos.z,
         diveAltM: schedule.diveAltM ?? 14,
         maxTurnRateDegPerSec: schedule.maxTurnRateDegPerSec ?? 44,
+        elapsedSec: 0,
+      },
+      schedule.speed
+    );
+  } else if (schedule.behaviourType === 'ingress_curved_arc') {
+    const waypoints = schedule.arcWaypoints ?? [
+      vec3(-schedule.pos.y * 0.4, schedule.pos.x * 0.4, schedule.pos.z),
+    ];
+    const firstTarget = waypoints[0] ?? vec3(0, 0, schedule.pos.z);
+    const initialHeading = bearingDeg(schedule.pos, firstTarget);
+    actor = createActor(
+      nextActorId,
+      schedule.classId,
+      schedule.pos,
+      {
+        type: 'ingress_curved_arc',
+        waypoints,
+        waypointIndex: 0,
+        targetPos: vec3(0, 0, schedule.diveAltM ?? 14),
+        headingDeg: initialHeading,
+        weaveAmplitudeDeg: schedule.weaveAmplitudeDeg ?? 12,
+        weavePhaseRad: schedule.weavePhaseRad ?? 0,
+        cruiseAltM: schedule.pos.z,
+        popupAltM: schedule.popupAltM ?? Math.max(30, schedule.pos.z + 25),
+        diveAltM: schedule.diveAltM ?? 14,
+        maxTurnRateDegPerSec: schedule.maxTurnRateDegPerSec ?? 46,
         elapsedSec: 0,
       },
       schedule.speed

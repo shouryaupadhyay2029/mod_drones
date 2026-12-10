@@ -30,28 +30,28 @@ const SCENARIO_OPTIONS: ScenarioOption[] = [
     chips: ['13 Targets', '360° Randomized', 'Evasive & J-Hook', 'Orbiting Recon', 'Decoy Feints'],
   },
   {
-    id: 'dawn_intrusion',
-    title: 'Dawn Intrusion (Tutorial Baseline)',
-    subtitle: 'Introductory 3-Target Baseline',
+    id: 'live:dawn_intrusion',
+    title: 'Dawn Intrusion (360° Dynamic)',
+    subtitle: 'Randomized 3-Target Rural Patrol',
     description:
-      'Single hostile FPV ingress with civilian quadcopter transit and avian clutter in rural conditions. Designed for initial controls familiarization.',
-    chips: ['3 Targets', 'Tutorial Baseline', 'Rural', 'Clear', 'Dusk'],
+      'Dynamically 360°-randomized hostile FPV executing non-linear evasive/flank/curved ingress alongside a rotated civilian quadcopter corridor and roaming wildlife.',
+    chips: ['3 Targets', '360° Randomized', 'Curved Paths', 'Rural', 'Dusk'],
   },
   {
-    id: 'ridge_runner',
-    title: 'Ridge Runner',
-    subtitle: 'Terrain Masking & Low Visibility',
+    id: 'live:ridge_runner',
+    title: 'Ridge Runner (360° Dynamic)',
+    subtitle: 'Dynamic Ridge Masking & Multi-Axis Ambush',
     description:
-      'Dual hostile FPV ingress utilizing terrain ridge masking in hilly fog conditions with light EW.',
-    chips: ['Hilly', 'Fog', 'Vis 2km', 'Dusk', 'EW: Light'],
+      'Every sortie repositions the masking terrain ridge across 360° and dispatches dual maneuvering FPVs (low ridge-masked + high curved-arc flanker) in hilly haze.',
+    chips: ['Rotated Ridge', '360° Randomized', 'Hilly', 'Haze', 'Dynamic Paths'],
   },
   {
-    id: 'city_edge_night',
-    title: 'City Edge Night',
-    subtitle: 'Dense Urban Clutter & Heavy EW',
+    id: 'live:city_edge_night',
+    title: 'City Edge Night (360° Dynamic)',
+    subtitle: 'Randomized Urban Night Raid & Recon Orbit',
     description:
-      'High-altitude reconnaissance UAV and low-altitude fast strike drone in dense urban clutter with rain and heavy EW.',
-    chips: ['Urban', 'Rain', 'Vis 5km', 'Night', 'EW: Heavy'],
+      'Randomized urban night intrusion with orbiting recon UAV, dual curved/flanking strike drones, rotated civilian corridor, and dense rain/EW radar clutter.',
+    chips: ['6 Targets', '360° Randomized', 'Urban', 'Rain', 'Night'],
   },
 ];
 
@@ -209,13 +209,21 @@ export function MissionSetup({ onStart }: MissionSetupProps): React.JSX.Element 
     const handleOpen = (e: Event) => {
       const customEvent = e as CustomEvent<string | { scenarioId?: string } | undefined>;
       const scId = typeof customEvent.detail === 'string' ? customEvent.detail : customEvent.detail?.scenarioId;
+      const normalizedScId =
+        scId === 'dawn_intrusion' || scId === 'ridge_runner' || scId === 'city_edge_night'
+          ? `live:${scId}`
+          : scId;
       if (
-        scId &&
-        ['dense_air_picture', 'dawn_intrusion', 'ridge_runner', 'city_edge_night', 'procedural'].includes(
-          scId
-        )
+        normalizedScId &&
+        [
+          'dense_air_picture',
+          'live:dawn_intrusion',
+          'live:ridge_runner',
+          'live:city_edge_night',
+          'procedural',
+        ].includes(normalizedScId)
       ) {
-        setSelectedScenario(scId);
+        setSelectedScenario(normalizedScId);
       }
       if (!seedManuallyEditedRef.current) {
         setSeedInput(generateRandomSeed());
@@ -252,7 +260,10 @@ export function MissionSetup({ onStart }: MissionSetupProps): React.JSX.Element 
   const handleStart = (e: React.FormEvent) => {
     e.preventDefault();
     setIsModalOpen(false);
-    const clean = seedInput.trim() || generateRandomSeed();
+    const clean = seedManuallyEditedRef.current
+      ? seedInput.trim() || generateRandomSeed()
+      : generateRandomSeed();
+    setSeedInput(clean);
     seedManuallyEditedRef.current = false;
     const targetScenarioId = selectedScenario === 'procedural' ? `proc:v1:${proceduralTier}:none` : selectedScenario;
     onStart(clean, targetScenarioId, {

@@ -5,6 +5,7 @@ import { Rng } from '../core/rng.js';
 import { vec3, Vec3 } from '../core/vec.js';
 import { createEnvironment, Environment } from '../model/environment.js';
 import { ScenarioSpawnSchedule } from './dawnIntrusion.js';
+import { buildDynamicHostileSchedule } from './dynamicLive.js';
 
 export const DENSE_AIR_PICTURE_ENV: Environment = createEnvironment({
   timeOfDay: 'dusk',
@@ -75,20 +76,6 @@ function buildRotatedCorridor(
     start: vec3(midX - tanX * halfLenM, midY - tanY * halfLenM, altM),
     end: vec3(midX + tanX * halfLenM, midY + tanY * halfLenM, altM),
   };
-}
-
-/**
- * Builds an off-axis dogleg waypoint for deceptive J-hook flanking attacks.
- */
-function buildFlankWaypoint(
-  rng: Rng,
-  approachBearingDeg: number,
-  flankRangeM: number,
-  altM: number
-): Vec3 {
-  const flankSide = rng.next() < 0.5 ? 1 : -1;
-  const offsetDeg = flankSide * randRange(rng, 36, 62);
-  return polarPos(approachBearingDeg + offsetDeg, flankRangeM, altM);
 }
 
 /**
@@ -195,14 +182,14 @@ export function buildDenseAirPictureSpawns(scenarioRng: Rng): ScenarioSpawnSched
     hostileTypes[j] = tmp;
   }
 
-  // Wave spawn windows (6 staggered, jittered waves across 22s–98s so multi-axis pressure builds organically)
+  // Wave spawn windows (6 staggered, jittered waves with occasional paired pincer bursts)
   const waveWindows: Array<[number, number]> = [
-    [440, 620],
-    [680, 900],
-    [940, 1180],
-    [1220, 1460],
-    [1500, 1740],
-    [1760, 1980],
+    [380, 620],
+    [600, 920],
+    [880, 1220],
+    [1160, 1520],
+    [1440, 1800],
+    [1680, 2060],
   ];
 
   for (let i = 0; i < hostileTypes.length; i++) {
@@ -212,53 +199,26 @@ export function buildDenseAirPictureSpawns(scenarioRng: Rng): ScenarioSpawnSched
     const bearing = nextBearing();
     const isFiber = classId === 'fpv_fiber';
     const rangeM = isFiber
-      ? randRange(scenarioRng, 3350, 4150)
-      : randRange(scenarioRng, 3650, 4550);
+      ? randRange(scenarioRng, 3350, 4200)
+      : randRange(scenarioRng, 3600, 4600);
     const altM = isFiber
-      ? randRange(scenarioRng, 38, 78)
-      : randRange(scenarioRng, 50, 110);
+      ? randRange(scenarioRng, 36, 82)
+      : randRange(scenarioRng, 48, 118);
     const speed = isFiber
       ? Number(randRange(scenarioRng, 25.5, 30.5).toFixed(1))
       : Number(randRange(scenarioRng, 28.5, 34.0).toFixed(1));
 
-    // Dynamically mix serpentine evasive ingress (~60%) and curved J-hook flanking ingress (~40%)
-    const useFlank = scenarioRng.next() < 0.42;
-
-    if (useFlank) {
-      const flankWp = buildFlankWaypoint(
-        scenarioRng,
-        bearing,
-        randRange(scenarioRng, 1200, 1800),
-        altM
-      );
-      schedules.push({
+    // Dynamically mix serpentine evasive weave, off-axis J-hook flankers, and 2-waypoint curved arcs
+    schedules.push(
+      buildDynamicHostileSchedule(scenarioRng, {
         tick,
         classId,
-        pos: polarPos(bearing, rangeM, altM),
-        behaviourType: 'ingress_flank',
+        bearingDeg: bearing,
+        rangeM,
+        altM,
         speed,
-        flankWaypoint: flankWp,
-        weaveAmplitudeDeg: randRange(scenarioRng, 10, 18),
-        weavePhaseRad: randRange(scenarioRng, 0, Math.PI * 2),
-        diveAltM: randRange(scenarioRng, 12, 20),
-        maxTurnRateDegPerSec: randRange(scenarioRng, 38, 52),
-        role: 'striker',
-      });
-    } else {
-      schedules.push({
-        tick,
-        classId,
-        pos: polarPos(bearing, rangeM, altM),
-        behaviourType: 'ingress_evasive',
-        speed,
-        weaveAmplitudeDeg: randRange(scenarioRng, 16, 30),
-        weaveFreqRadPerSec: randRange(scenarioRng, 0.32, 0.62),
-        weavePhaseRad: randRange(scenarioRng, 0, Math.PI * 2),
-        diveAltM: randRange(scenarioRng, 12, 20),
-        maxTurnRateDegPerSec: randRange(scenarioRng, 34, 48),
-        role: 'striker',
-      });
-    }
+      })
+    );
   }
 
   // Sort chronologically so spawn order is clean and deterministic

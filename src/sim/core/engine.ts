@@ -9,6 +9,8 @@ import { generateTerrain, TerrainMap } from '../model/terrain.js';
 import { Track } from '../model/tracks.js';
 import { vDist, vec3 } from './vec.js';
 import {
+  buildDynamicLiveScenario,
+  DynamicLiveBaseId,
   SCENARIOS,
   ScenarioSpawnSchedule,
   spawnScheduledActor,
@@ -119,6 +121,22 @@ export class Engine {
       this.terrain =
         proc.terrain ??
         generateTerrain(proc.environment.terrainKind, this.rng.fork('terrain'));
+    } else if (scenarioId.startsWith('live:')) {
+      const baseName = scenarioId.slice('live:'.length);
+      const validBase: DynamicLiveBaseId =
+        baseName === 'ridge_runner' || baseName === 'city_edge_night'
+          ? baseName
+          : 'dawn_intrusion';
+      const scenarioRng = this.rng.fork('scenario');
+      const liveBuild = buildDynamicLiveScenario(validBase, scenarioRng);
+      this.world = createInitialWorld(liveBuild.environment);
+      this.scheduledSpawns = liveBuild.spawns;
+      const terrainRng = this.rng.fork('terrain');
+      this.terrain = generateTerrain(
+        liveBuild.environment.terrainKind,
+        terrainRng,
+        liveBuild.terrainFeatures
+      );
     } else {
       const def = SCENARIOS[scenarioId] ?? SCENARIOS['dawn_intrusion']!;
       this.world = createInitialWorld(def.environment);
@@ -180,6 +198,7 @@ export class Engine {
       this.scenarioId === 'ridge_runner' ||
       this.scenarioId === 'city_edge_night' ||
       this.scenarioId === 'dense_air_picture' ||
+      this.scenarioId.startsWith('live:') ||
       this.scenarioId.startsWith('proc:v1:') ||
       this.scenarioId.startsWith('proc:unconstrained:');
 
