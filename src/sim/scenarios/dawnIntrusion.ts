@@ -1,6 +1,6 @@
 import { DEG_TO_RAD, dCos, dSin } from '../core/dmath.js';
 import { Rng } from '../core/rng.js';
-import { vec3, Vec3 } from '../core/vec.js';
+import { bearingDeg, vec3, Vec3 } from '../core/vec.js';
 import { Actor, createActor } from '../model/actors.js';
 import { ThreatClassId } from '../model/threats.js';
 
@@ -8,12 +8,31 @@ export interface ScenarioSpawnSchedule {
   tick: number;
   classId: ThreatClassId;
   pos: Vec3;
-  behaviourType: 'wander' | 'transit' | 'ingress_direct';
+  behaviourType:
+    | 'wander'
+    | 'transit'
+    | 'ingress_direct'
+    | 'ingress_evasive'
+    | 'ingress_flank'
+    | 'orbit_recon'
+    | 'decoy_feint';
   speed: number;
   transitWaypointB?: Vec3;
   departTick?: number;
   groupId?: number | string;
   role?: 'striker' | 'decoy';
+  // Optional advanced flight physics parameters (used by upgraded behaviors)
+  wanderHeadingDeg?: number;
+  weaveAmplitudeDeg?: number;
+  weaveFreqRadPerSec?: number;
+  weavePhaseRad?: number;
+  diveAltM?: number;
+  maxTurnRateDegPerSec?: number;
+  flankWaypoint?: Vec3;
+  orbitRadiusM?: number;
+  orbitDirection?: 1 | -1;
+  breakawayRangeM?: number;
+  breakawayDir?: 1 | -1;
 }
 
 export function buildDawnIntrusionSpawns(scenarioRng: Rng): ScenarioSpawnSchedule[] {
@@ -80,6 +99,85 @@ export function spawnScheduledActor(
       { type: 'ingress_direct', targetPos: vec3(0, 0, schedule.pos.z) },
       schedule.speed
     );
+  } else if (schedule.behaviourType === 'ingress_evasive') {
+    const initialHeading = bearingDeg(schedule.pos, vec3(0, 0, schedule.pos.z));
+    actor = createActor(
+      nextActorId,
+      schedule.classId,
+      schedule.pos,
+      {
+        type: 'ingress_evasive',
+        targetPos: vec3(0, 0, schedule.diveAltM ?? 14),
+        headingDeg: initialHeading,
+        weaveAmplitudeDeg: schedule.weaveAmplitudeDeg ?? 22,
+        weaveFreqRadPerSec: schedule.weaveFreqRadPerSec ?? 0.45,
+        weavePhaseRad: schedule.weavePhaseRad ?? 0,
+        cruiseAltM: schedule.pos.z,
+        diveAltM: schedule.diveAltM ?? 14,
+        maxTurnRateDegPerSec: schedule.maxTurnRateDegPerSec ?? 38,
+        elapsedSec: 0,
+        gustDeg: 0,
+        lastGustTick: schedule.tick,
+      },
+      schedule.speed
+    );
+  } else if (schedule.behaviourType === 'ingress_flank') {
+    const flankWp = schedule.flankWaypoint ?? vec3(-schedule.pos.y * 0.35, schedule.pos.x * 0.35, schedule.pos.z);
+    const initialHeading = bearingDeg(schedule.pos, flankWp);
+    actor = createActor(
+      nextActorId,
+      schedule.classId,
+      schedule.pos,
+      {
+        type: 'ingress_flank',
+        flankWaypoint: flankWp,
+        targetPos: vec3(0, 0, schedule.diveAltM ?? 14),
+        phase: 'flank',
+        headingDeg: initialHeading,
+        weaveAmplitudeDeg: schedule.weaveAmplitudeDeg ?? 14,
+        weavePhaseRad: schedule.weavePhaseRad ?? 0,
+        cruiseAltM: schedule.pos.z,
+        diveAltM: schedule.diveAltM ?? 14,
+        maxTurnRateDegPerSec: schedule.maxTurnRateDegPerSec ?? 44,
+        elapsedSec: 0,
+      },
+      schedule.speed
+    );
+  } else if (schedule.behaviourType === 'orbit_recon') {
+    const initialHeading = bearingDeg(schedule.pos, vec3(0, 0, schedule.pos.z));
+    actor = createActor(
+      nextActorId,
+      schedule.classId,
+      schedule.pos,
+      {
+        type: 'orbit_recon',
+        orbitRadiusM: schedule.orbitRadiusM ?? 1950,
+        orbitAltM: schedule.pos.z,
+        direction: schedule.orbitDirection ?? 1,
+        headingDeg: initialHeading,
+        maxTurnRateDegPerSec: schedule.maxTurnRateDegPerSec ?? 22,
+        elapsedSec: 0,
+      },
+      schedule.speed
+    );
+  } else if (schedule.behaviourType === 'decoy_feint') {
+    const initialHeading = bearingDeg(schedule.pos, vec3(0, 0, schedule.pos.z));
+    actor = createActor(
+      nextActorId,
+      schedule.classId,
+      schedule.pos,
+      {
+        type: 'decoy_feint',
+        breakawayRangeM: schedule.breakawayRangeM ?? 1300,
+        breakawayDir: schedule.breakawayDir ?? 1,
+        phase: 'approach',
+        headingDeg: initialHeading,
+        cruiseAltM: schedule.pos.z,
+        maxTurnRateDegPerSec: schedule.maxTurnRateDegPerSec ?? 36,
+        elapsedSec: 0,
+      },
+      schedule.speed
+    );
   } else if (schedule.behaviourType === 'transit') {
     actor = createActor(
       nextActorId,
@@ -99,7 +197,7 @@ export function spawnScheduledActor(
       schedule.pos,
       {
         type: 'wander',
-        headingDeg: 220,
+        headingDeg: schedule.wanderHeadingDeg ?? 220,
         pitchDeg: 0,
         speed: schedule.speed,
         lastHeadingChangeTick: schedule.tick,

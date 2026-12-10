@@ -24,10 +24,10 @@ const SCENARIO_OPTIONS: ScenarioOption[] = [
   {
     id: 'dense_air_picture',
     title: 'Multi-Threat Tactical Airspace',
-    subtitle: 'High-Density Realistic Air Picture (13 Targets)',
+    subtitle: '360° Randomized Air Picture & Dynamic 3D Physics (13 Targets)',
     description:
-      'Full operational radar picture with 13 simultaneous air objects: multi-axis FPV kamikaze strikes, jam-resistant fiber-optic FPVs, high-altitude recon UAV, fake radar-reflector decoy lures, civilian transit quadcopters, and avian clutter.',
-    chips: ['13 Targets', 'Multi-Axis Ingress', 'Fiber + Decoys', 'Civilian Corridor', 'Rural Dusk'],
+      'Every sortie dynamically randomizes 360° spawn corridors, wave order, and 3D drone flight tactics: serpentine evasive FPVs, curved J-hook flankers, jam-proof fiber strikes, orbiting recon UAV, feint-and-breakaway radar decoys, and rotated civilian corridors.',
+    chips: ['13 Targets', '360° Randomized', 'Evasive & J-Hook', 'Orbiting Recon', 'Decoy Feints'],
   },
   {
     id: 'dawn_intrusion',
@@ -70,6 +70,7 @@ export function MissionSetup({ onStart }: MissionSetupProps): React.JSX.Element 
   const [selectedScenario, setSelectedScenario] = useState<string>('dense_air_picture');
   const [proceduralTier, setProceduralTier] = useState<Tier>('operator');
   const [seedInput, setSeedInput] = useState<string>(() => generateRandomSeed());
+  const seedManuallyEditedRef = useRef<boolean>(false);
   const [isModalOpen, setIsModalOpen] = useState<boolean>(false);
   const [trainees, setTrainees] = useState<TraineeRecord[]>([]);
   const [units, setUnits] = useState<UnitRecord[]>([]);
@@ -216,6 +217,9 @@ export function MissionSetup({ onStart }: MissionSetupProps): React.JSX.Element 
       ) {
         setSelectedScenario(scId);
       }
+      if (!seedManuallyEditedRef.current) {
+        setSeedInput(generateRandomSeed());
+      }
       setIsModalOpen(true);
     };
 
@@ -241,13 +245,15 @@ export function MissionSetup({ onStart }: MissionSetupProps): React.JSX.Element 
   }, []);
 
   const handleRandomize = () => {
+    seedManuallyEditedRef.current = false;
     setSeedInput(generateRandomSeed());
   };
 
   const handleStart = (e: React.FormEvent) => {
     e.preventDefault();
     setIsModalOpen(false);
-    const clean = seedInput.trim() || 's1';
+    const clean = seedInput.trim() || generateRandomSeed();
+    seedManuallyEditedRef.current = false;
     const targetScenarioId = selectedScenario === 'procedural' ? `proc:v1:${proceduralTier}:none` : selectedScenario;
     onStart(clean, targetScenarioId, {
       traineeId: selectedTraineeId,
@@ -527,7 +533,10 @@ export function MissionSetup({ onStart }: MissionSetupProps): React.JSX.Element 
                   id="missionSeed"
                   type="text"
                   value={seedInput}
-                  onChange={(e) => setSeedInput(e.target.value)}
+                  onChange={(e) => {
+                    seedManuallyEditedRef.current = true;
+                    setSeedInput(e.target.value);
+                  }}
                   style={styles.input}
                   placeholder="Enter seed (e.g. s1, 42, delta-9)"
                 />
@@ -540,7 +549,7 @@ export function MissionSetup({ onStart }: MissionSetupProps): React.JSX.Element 
                 </button>
               </div>
               <span style={styles.hint}>
-                Same seed always generates the exact same radar noise and flight paths.
+                Auto-randomized every mission for fresh 360° drone spawns &amp; flight paths. Reuse any seed for 100% bit-exact replay.
               </span>
             </div>
 
