@@ -1,7 +1,7 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { DebriefScreen } from '../console/DebriefScreen.js';
 import { EffectorPanel } from '../console/EffectorPanel.js';
-import { EoPanel } from '../console/EoPanel.js';
+import { EoPanel, ZoomLevel } from '../console/EoPanel.js';
 import { EventFeed } from '../console/EventFeed.js';
 import { useHotkeys } from '../console/hotkeys.js';
 import { MissionSetup } from '../console/MissionSetup.js';
@@ -54,6 +54,24 @@ export function ConsolePage(): React.JSX.Element {
   };
   const events = view?.events || [];
   const missionEnded = view?.missionState.ended || false;
+  const [eoZoom, setEoZoom] = useState<ZoomLevel>(1.0);
+
+  const eoTargetTrackId = view?.eo.lockedTrackId ?? selectedTrackId;
+  let activeEoEffector: 'gun' | 'jammer' | null = null;
+  if (eoTargetTrackId !== null) {
+    const recentCutoff = Math.max(0, currentTick - 45);
+    for (let i = events.length - 1; i >= 0; i--) {
+      const ev = events[i];
+      if (!ev || ev.tick < recentCutoff) break;
+      if (ev.type === 'ENGAGEMENT_STARTED' && Number(ev.payload?.trackId) === eoTargetTrackId) {
+        const eff = ev.payload?.effector;
+        if (eff === 'gun' || eff === 'jammer') {
+          activeEoEffector = eff;
+          break;
+        }
+      }
+    }
+  }
 
   // Bind keyboard shortcuts
   useHotkeys({
@@ -112,6 +130,7 @@ export function ConsolePage(): React.JSX.Element {
               selectedTrackId={selectedTrackId}
               onSelectTrack={selectTrack}
               scenarioId={scenarioId}
+              eoZoom={eoZoom}
             />
 
             <TrackTable
@@ -183,6 +202,8 @@ export function ConsolePage(): React.JSX.Element {
               track={tracks.find((t) => t.trackId === (view?.eo.lockedTrackId ?? selectedTrackId)) || selectedTrack}
               timeOfDay={view?.environment.timeOfDay}
               weather={view?.environment.weather}
+              activeEffector={activeEoEffector}
+              onZoomChange={setEoZoom}
               onLock={lockEoTrack}
               onRelease={releaseEo}
               onToggleChannel={toggleEoChannel}

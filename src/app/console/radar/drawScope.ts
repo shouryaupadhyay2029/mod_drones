@@ -9,6 +9,7 @@ export interface ScopeDrawOptions {
   hoveredTrackId?: number | null;
   trailHistory: Map<number, Array<{ x: number; y: number; z: number }>>;
   scenarioId?: string;
+  eoZoom?: number;
 }
 
 export function getAssessedColor(assessedClass?: string): string {
@@ -408,6 +409,104 @@ export function drawScope(
   ctx.textAlign = 'center';
   ctx.fillText('ASSET', centerX, centerY + 18);
   ctx.restore();
+
+  // Live EO/IR Optical Gimbal FOV Frustum Wedge (physically narrows as operator zooms 1X -> 8X!)
+  if (view && (view.eo.state === 'locked' || view.eo.state === 'slewing') && view.eo.lockedTrackId !== undefined) {
+    const lockedTrk = view.tracks.find((t) => t.trackId === view.eo.lockedTrackId && t.state !== 'dropped');
+    if (lockedTrk) {
+      const fovDeg = 18.4 / Math.max(1, options.eoZoom ?? 1);
+      const halfRad = ((fovDeg * 0.5) * Math.PI) / 180;
+      const brgRad = (lockedTrk.bearingDeg * Math.PI) / 180 - Math.PI / 2;
+      const coneLenPx = Math.min(radiusPx, Math.max(40, (lockedTrk.rangeM / options.scaleM) * radiusPx + 18));
+
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(centerX, centerY, radiusPx, 0, Math.PI * 2);
+      ctx.clip();
+
+      const eoGrad = ctx.createRadialGradient(centerX, centerY, 8, centerX, centerY, coneLenPx);
+      eoGrad.addColorStop(0, view.eo.state === 'locked' ? 'rgba(45, 212, 191, 0.24)' : 'rgba(245, 158, 11, 0.2)');
+      eoGrad.addColorStop(0.7, view.eo.state === 'locked' ? 'rgba(45, 212, 191, 0.08)' : 'rgba(245, 158, 11, 0.06)');
+      eoGrad.addColorStop(1, 'rgba(45, 212, 191, 0.0)');
+
+      ctx.beginPath();
+      ctx.moveTo(centerX, centerY);
+      ctx.arc(centerX, centerY, coneLenPx, brgRad - halfRad, brgRad + halfRad);
+      ctx.closePath();
+      ctx.fillStyle = eoGrad;
+      ctx.fill();
+
+      ctx.strokeStyle = view.eo.state === 'locked' ? 'rgba(94, 234, 212, 0.42)' : 'rgba(251, 191, 36, 0.42)';
+      ctx.lineWidth = 0.85;
+      ctx.setLineDash([4, 3]);
+      ctx.beginPath();
+      ctx.moveTo(centerX, centerY);
+      ctx.lineTo(centerX + Math.cos(brgRad - halfRad) * coneLenPx, centerY + Math.sin(brgRad - halfRad) * coneLenPx);
+      ctx.moveTo(centerX, centerY);
+      ctx.lineTo(centerX + Math.cos(brgRad + halfRad) * coneLenPx, centerY + Math.sin(brgRad + halfRad) * coneLenPx);
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  // Live Active Effector Engagement Beams (Directional EW Jammer Cone + CIWS 30mm Tracer Bursts)
+  if (view && view.events && view.tracks) {
+    const activeCutoff = Math.max(0, view.tick - 45);
+    const nowSec = typeof performance !== 'undefined' ? performance.now() * 0.001 : view.timeS;
+    for (let i = view.events.length - 1; i >= 0; i--) {
+      const ev = view.events[i];
+      if (!ev || ev.tick < activeCutoff) break;
+      if (ev.type !== 'ENGAGEMENT_STARTED') continue;
+      const trkId = Number(ev.payload?.trackId);
+      const eff = String(ev.payload?.effector ?? '');
+      const trk = view.tracks.find((t) => t.trackId === trkId && t.state !== 'dropped');
+      if (!trk) continue;
+
+      const fade = Math.max(0.15, 1 - (view.tick - ev.tick) / 45);
+      const tgtPx = polarToPixel(trk.rangeM, trk.bearingDeg, center, options.scaleM, radiusPx);
+
+      ctx.save();
+      if (eff === 'jammer') {
+        const brgRad = (trk.bearingDeg * Math.PI) / 180 - Math.PI / 2;
+        const beamLen = Math.min(radiusPx, (1500 / options.scaleM) * radiusPx);
+        const halfWedge = (9 * Math.PI) / 180;
+        const jamGrad = ctx.createRadialGradient(centerX, centerY, 6, centerX, centerY, beamLen);
+        jamGrad.addColorStop(0, `rgba(245, 158, 11, ${(0.34 * fade).toFixed(2)})`);
+        jamGrad.addColorStop(0.7, `rgba(245, 158, 11, ${(0.14 * fade).toFixed(2)})`);
+        jamGrad.addColorStop(1, 'rgba(245, 158, 11, 0)');
+        ctx.beginPath();
+        ctx.moveTo(centerX, centerY);
+        ctx.arc(centerX, centerY, beamLen, brgRad - halfWedge, brgRad + halfWedge);
+        ctx.closePath();
+        ctx.fillStyle = jamGrad;
+        ctx.fill();
+
+        // Pulsing RF wavefront arcs traveling outward along jammer corridor
+        for (let w = 0; w < 3; w++) {
+          const waveR = ((nowSec * 1.6 + w * 0.33) % 1) * beamLen;
+          ctx.beginPath();
+          ctx.arc(centerX, centerY, Math.max(10, waveR), brgRad - halfWedge, brgRad + halfWedge);
+          ctx.strokeStyle = `rgba(251, 191, 36, ${(0.55 * fade * (1 - waveR / beamLen)).toFixed(2)})`;
+          ctx.lineWidth = 1.2;
+          ctx.stroke();
+        }
+      } else if (eff === 'gun') {
+        // High-velocity 30mm CIWS ballistic tracer rounds streaking from base to target
+        for (let b = 0; b < 4; b++) {
+          const p = (nowSec * 5.2 + b * 0.25) % 1;
+          const pTail = Math.max(0, p - 0.14);
+          ctx.beginPath();
+          ctx.moveTo(centerX + (tgtPx.x - centerX) * pTail, centerY + (tgtPx.y - centerY) * pTail);
+          ctx.lineTo(centerX + (tgtPx.x - centerX) * p, centerY + (tgtPx.y - centerY) * p);
+          ctx.strokeStyle = `rgba(254, 215, 102, ${(0.9 * fade).toFixed(2)})`;
+          ctx.lineWidth = 2.0;
+          ctx.lineCap = 'round';
+          ctx.stroke();
+        }
+      }
+      ctx.restore();
+    }
+  }
 
   // Draw Tracks
   if (view && view.tracks) {
@@ -882,6 +981,60 @@ function drawTrack(
     ctx.lineTo(plotPx.x + bSize, plotPx.y + bSize);
     ctx.lineTo(plotPx.x + bSize, plotPx.y + bSize - bArm);
     ctx.stroke();
+
+    // 15-Second Predicted Intercept Trajectory Vector + Effector Ring-Crossing ETA
+    if (track.velocityValid && track.courseDeg !== undefined && track.speedMps !== undefined && track.speedMps > 2) {
+      const predSec = 15;
+      const distM = track.speedMps * predSec;
+      const cRad = (track.courseDeg * Math.PI) / 180;
+      const predX = track.estimatedPosition.x + Math.sin(cRad) * distM;
+      const predY = track.estimatedPosition.y + Math.cos(cRad) * distM;
+      const predRange = Math.hypot(predX, predY);
+      const predBearing = ((Math.atan2(predX, predY) * 180) / Math.PI + 360) % 360;
+      const predPx = polarToPixel(predRange, predBearing, center, options.scaleM, radiusPx);
+
+      ctx.shadowBlur = 0;
+      ctx.beginPath();
+      ctx.setLineDash([4, 4]);
+      ctx.moveTo(plotPx.x, plotPx.y);
+      ctx.lineTo(predPx.x, predPx.y);
+      ctx.strokeStyle = isTerminalLocked ? 'rgba(239, 68, 68, 0.72)' : 'rgba(56, 189, 248, 0.62)';
+      ctx.lineWidth = 1.1;
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      // Small open diamond at 15s predicted position
+      ctx.beginPath();
+      ctx.arc(predPx.x, predPx.y, 2.3, 0, Math.PI * 2);
+      ctx.strokeStyle = isTerminalLocked ? '#f87171' : '#7dd3fc';
+      ctx.stroke();
+
+      // Practical Ring-Crossing ETA badge if closing inward
+      const closingSpeed = -(track.closingRateMps ?? 0);
+      if (closingSpeed > 4 && track.rangeM > 1000) {
+        let etaText = '';
+        if (track.rangeM > 1500) {
+          const etaJam = Math.max(1, Math.round((track.rangeM - 1500) / closingSpeed));
+          etaText = `JAM ${etaJam}s`;
+        } else {
+          const etaGun = Math.max(1, Math.round((track.rangeM - 1000) / closingSpeed));
+          etaText = `CIWS ${etaGun}s`;
+        }
+        ctx.font = 'bold 7.5px ui-monospace, monospace';
+        const tw = ctx.measureText(etaText).width;
+        const goingUp = predPx.y < plotPx.y;
+        const boxY = goingUp ? predPx.y - 16 : predPx.y + 6;
+        ctx.fillStyle = 'rgba(7, 11, 17, 0.88)';
+        ctx.fillRect(predPx.x - tw / 2 - 3, boxY, tw + 6, 11);
+        ctx.strokeStyle = track.rangeM <= 1500 ? 'rgba(248, 113, 113, 0.5)' : 'rgba(252, 211, 77, 0.45)';
+        ctx.lineWidth = 0.7;
+        ctx.strokeRect(predPx.x - tw / 2 - 3, boxY, tw + 6, 11);
+        ctx.fillStyle = track.rangeM <= 1500 ? '#fca5a5' : '#fcd34d';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(etaText, predPx.x, boxY + 5.5);
+      }
+    }
 
     ctx.restore();
   }

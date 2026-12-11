@@ -13,6 +13,8 @@ export interface FlirOpticsCanvasProps {
   timeOfDay: TimeOfDay;
   weather: string;
   nucTriggerCount: number;
+  laserActive?: boolean;
+  activeEffector?: 'gun' | 'jammer' | null;
   isExpanded?: boolean;
 }
 
@@ -410,20 +412,22 @@ function buildAirframeModel3D(airframe: string, timeSec: number): Primitive3D[] 
         rgb: [112, 122, 134],
       });
       let prev: Vec3 = { x: 0, y: -0.46, z: -0.92 };
+      const glintSeg = Math.floor(timeSec * 7.5) % 6 + 1;
       for (let s = 1; s <= 6; s++) {
         const next: Vec3 = {
           x: Math.sin(timeSec * 4.4 + s * 0.85) * 0.15 * s,
           y: -0.46 - s * 0.21 + Math.cos(timeSec * 3.6 + s) * 0.06,
           z: -0.92 - s * 0.44,
         };
+        const isGlint = s === glintSeg;
         prims.push({
           kind: 'line',
           a: prev,
           b: next,
-          width: 1.0,
-          tempC: 24,
-          albedo: 0.78,
-          rgb: [192, 208, 222],
+          width: isGlint ? 1.5 : 1.0,
+          tempC: isGlint ? 34 : 24,
+          albedo: isGlint ? 1.0 : 0.78,
+          rgb: isGlint ? [245, 250, 255] : [192, 208, 222],
         });
         prev = next;
       }
@@ -526,6 +530,37 @@ function buildAirframeModel3D(airframe: string, timeSec: number): Primitive3D[] 
         spinPhase: spin * 0.72 + tip.x,
         tempC: 26,
         albedo: 0.6,
+      });
+    }
+    // Authentic FAA/DGCA civilian navigation LEDs (port red, starboard green) + pulsing white belly strobe
+    const strobeOn = (timeSec * 1.15) % 1 < 0.16;
+    prims.push({
+      kind: 'sphere',
+      c: { x: -1.36, y: 0.08, z: 0.86 },
+      r: 0.075,
+      tempC: 36,
+      albedo: 1.0,
+      rgb: [255, 52, 52],
+      glow: 0.35,
+    });
+    prims.push({
+      kind: 'sphere',
+      c: { x: 1.36, y: 0.08, z: 0.86 },
+      r: 0.075,
+      tempC: 36,
+      albedo: 1.0,
+      rgb: [44, 245, 118],
+      glow: 0.35,
+    });
+    if (strobeOn) {
+      prims.push({
+        kind: 'sphere',
+        c: { x: 0, y: -0.18, z: -0.42 },
+        r: 0.14,
+        tempC: 48,
+        albedo: 1.0,
+        rgb: [255, 255, 255],
+        glow: 0.85,
       });
     }
     return prims;
@@ -799,6 +834,8 @@ export function FlirOpticsCanvas({
   timeOfDay,
   weather,
   nucTriggerCount,
+  laserActive = false,
+  activeEffector = null,
   isExpanded = false,
 }: FlirOpticsCanvasProps): React.JSX.Element {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -810,9 +847,22 @@ export function FlirOpticsCanvas({
     zoom,
     timeOfDay,
     weather,
+    laserActive,
+    activeEffector,
     isExpanded,
   });
-  propsRef.current = { eo, track, airframe, palette, zoom, timeOfDay, weather, isExpanded };
+  propsRef.current = {
+    eo,
+    track,
+    airframe,
+    palette,
+    zoom,
+    timeOfDay,
+    weather,
+    laserActive,
+    activeEffector,
+    isExpanded,
+  };
 
   const nucUntilRef = useRef<number>(0);
   const prevZoomRef = useRef<number>(zoom);
@@ -914,6 +964,8 @@ export function FlirOpticsCanvas({
         zoom: curZoom,
         timeOfDay: curTod,
         weather: curWeather,
+        laserActive: curLaser,
+        activeEffector: curEffector,
         isExpanded: curExp,
       } = propsRef.current;
 
@@ -1194,17 +1246,23 @@ export function FlirOpticsCanvas({
           const aspectRad = (rawAspectDeg * Math.PI) / 180;
           const closing = curTrack?.closingRateMps ?? -15;
 
-          const modelYaw = aspectRad + Math.sin(timeSec * 0.85) * 0.07;
+          // RF Jammer control-disruption wobble on RF-guided aircraft (Fiber-Optic stays rock-steady!)
+          const jamAffected = curEffector === 'jammer' && curAirframe !== 'fpv_fiber';
+          const jamWobbleRoll = jamAffected ? Math.sin(timeSec * 19.5) * 0.42 : 0;
+          const jamWobblePitch = jamAffected ? Math.cos(timeSec * 15.2) * 0.24 : 0;
+
+          const modelYaw = aspectRad + Math.sin(timeSec * 0.85) * 0.07 + (jamAffected ? Math.sin(timeSec * 13) * 0.25 : 0);
           const basePitch =
             curAirframe === 'fpv_kamikaze' || curAirframe === 'fpv_fiber'
               ? 0.4 + (closing < -24 ? 0.16 : 0)
               : curAirframe === 'fixed_wing_recon' || curAirframe === 'decoy_drone'
               ? 0.2
               : 0.28;
-          const modelPitch = basePitch + Math.min(0.32, (smoothElevRef.current * Math.PI) / 180);
+          const modelPitch = basePitch + Math.min(0.32, (smoothElevRef.current * Math.PI) / 180) + jamWobblePitch;
           const modelRoll =
             Math.max(-0.62, Math.min(0.62, (turnRate / 34) * 0.5)) +
-            Math.sin(timeSec * 1.7) * 0.04;
+            Math.sin(timeSec * 1.7) * 0.04 +
+            jamWobbleRoll;
 
           const prims = buildAirframeModel3D(curAirframe, timeSec);
           const camDist = 7.4;
@@ -1440,7 +1498,56 @@ export function FlirOpticsCanvas({
             sCtx.arc(targetX, targetY, beaconR, 0, Math.PI * 2);
             sCtx.fill();
           }
+
+          // Pulsed 1064nm Class-4 Laser Designator Spot Glint (brightly visible in NVG & see-spot FLIR!)
+          if (curLaser && (curPalette === 'nvg' || isIrMode)) {
+            const lsrPulse = 0.65 + 0.35 * Math.sin(timeSec * 42);
+            const spotR = Math.max(3.5, 7.5 * lsrPulse);
+            const lGrad = sCtx.createRadialGradient(targetX, targetY, 0.4, targetX, targetY, spotR * 2.1);
+            lGrad.addColorStop(0, `rgba(255,255,255,${(0.95 * lsrPulse).toFixed(2)})`);
+            lGrad.addColorStop(0.35, `rgba(240,255,245,${(0.45 * lsrPulse).toFixed(2)})`);
+            lGrad.addColorStop(1, 'rgba(255,255,255,0)');
+            sCtx.fillStyle = lGrad;
+            sCtx.beginPath();
+            sCtx.arc(targetX, targetY, spotR * 2.1, 0, Math.PI * 2);
+            sCtx.fill();
+          }
+
+          // Live 30mm CIWS HEI-T Incandescent Tracer Stream streaking upward into target!
+          if (curEffector === 'gun') {
+            for (let tr = 0; tr < 4; tr++) {
+              const prog = (timeSec * 4.8 + tr * 0.25) % 1;
+              const startX = W * (0.42 + (tr % 2) * 0.16);
+              const startY = H * 1.04;
+              const xHead = startX + (targetX - startX) * prog;
+              const yHead = startY + (targetY - startY) * prog;
+              const tailProg = Math.max(0, prog - 0.18);
+              const xTail = startX + (targetX - startX) * tailProg;
+              const yTail = startY + (targetY - startY) * tailProg;
+
+              sCtx.save();
+              sCtx.strokeStyle = isTv ? 'rgba(255, 226, 130, 0.94)' : 'rgba(255, 255, 255, 0.96)';
+              sCtx.lineWidth = Math.max(1.2, (1 - prog * 0.5) * 2.4);
+              sCtx.lineCap = 'round';
+              sCtx.beginPath();
+              sCtx.moveTo(xTail, yTail);
+              sCtx.lineTo(xHead, yHead);
+              sCtx.stroke();
+              sCtx.restore();
+            }
+          }
         }
+      }
+
+      // Live Directional RF Jammer EW Interference Horizontal Sync-Tear Bands
+      if (curEffector === 'jammer' && !isNightTv) {
+        sCtx.save();
+        for (let b = 0; b < 5; b++) {
+          const bandY = ((timeSec * 92 + b * 41) % 100) * 0.01 * H;
+          sCtx.fillStyle = isTv ? 'rgba(245, 158, 11, 0.11)' : 'rgba(255, 255, 255, 0.12)';
+          sCtx.fillRect(0, bandY, W, 1.8);
+        }
+        sCtx.restore();
       }
 
       // Weather streaks (rain) & atmospheric fog veiling directly inside sensor buffer

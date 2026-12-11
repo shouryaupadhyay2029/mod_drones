@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { TimeOfDay, TraineeEoView, TraineeTrack } from '../../sim/index.js';
 import { FlirOpticsCanvas, FlirPalette, ZoomLevel } from './FlirOpticsCanvas.js';
+import { MicroDopplerStrip } from './MicroDopplerStrip.js';
 import './tactical-console.css';
 
 export type { FlirPalette, ZoomLevel };
@@ -11,6 +12,8 @@ export interface EoPanelProps {
   track?: TraineeTrack | null;
   timeOfDay?: TimeOfDay;
   weather?: string;
+  activeEffector?: 'gun' | 'jammer' | null;
+  onZoomChange?: (zoom: ZoomLevel) => void;
   onLock: (trackId: number) => void;
   onRelease: () => void;
   onToggleChannel: () => void;
@@ -135,6 +138,8 @@ export function EoPanel({
   track,
   timeOfDay = 'dusk',
   weather = 'clear',
+  activeEffector = null,
+  onZoomChange,
   onLock,
   onRelease,
   onToggleChannel,
@@ -143,9 +148,15 @@ export function EoPanel({
     eo.channel === 'ir' ? 'whot' : 'tv'
   );
   const [prevEoChannel, setPrevEoChannel] = useState(eo.channel);
-  const [zoom, setZoom] = useState<ZoomLevel>(1.0);
+  const [zoom, setZoomState] = useState<ZoomLevel>(1.0);
   const [isPipOpen, setIsPipOpen] = useState<boolean>(false);
   const [nucCount, setNucCount] = useState<number>(0);
+  const [laserActive, setLaserActive] = useState<boolean>(false);
+
+  const setZoom = (nextZoom: ZoomLevel) => {
+    setZoomState(nextZoom);
+    onZoomChange?.(nextZoom);
+  };
 
   // Sync external hotkey [T] channel toggles cleanly without blocking instant local switching while paused
   if (eo.channel !== prevEoChannel) {
@@ -261,10 +272,22 @@ export function EoPanel({
       }
     }
 
-    // Relative target aspect arrow angle (shows heading relative to base line-of-sight)
+    // Relative target aspect arrow angle & NATO tactical aspect geometry (HOT / FLANK / BEAM / COLD)
     const bearingToBase = (brgDeg + 180) % 360;
     const aspectAngleDeg =
       courseDeg !== undefined ? ((courseDeg - bearingToBase + 540) % 360) - 180 : 0;
+    const absAspect = Math.abs(aspectAngleDeg);
+    const aspectLabel =
+      courseDeg === undefined
+        ? ''
+        : absAspect <= 28
+        ? 'HOT'
+        : absAspect <= 68
+        ? 'FLANK'
+        : absAspect <= 118
+        ? 'BEAM'
+        : 'COLD';
+    const slantRangeM = rangeM > 0 ? Math.round(Math.hypot(rangeM, Math.max(0, altM - 15))) : 0;
 
     // Next-FOV framing brackets (visible when zoom < 8x so operator sees exact zoom crop area)
     const showFovBox = zoom < 8.0 && !isNightTv;
@@ -524,13 +547,25 @@ export function EoPanel({
         )}
 
         {/* 8. Corner Military Pod Telemetry Readouts */}
-        {/* Top-Left: Sensor & LRF Status */}
+        {/* Top-Left: Sensor, LRF & Laser Designator Status */}
         <text x={10 * fs} y={18 * fs} fill={hudInk} fontSize={7.2 * fs} fontFamily="ui-monospace, monospace" fontWeight="bold">
           EO-IR // {activePalette.toUpperCase()} {fovMeta.fov}
         </text>
-        <text x={10 * fs} y={27 * fs} fill={subtleInk} fontSize={6.3 * fs} fontFamily="ui-monospace, monospace">
-          {eo.state.toUpperCase()} · {isLocked ? 'LRF ACTIVE' : 'STBY'}
+        <text x={10 * fs} y={27 * fs} fill={laserActive ? '#ef4444' : subtleInk} fontSize={6.3 * fs} fontFamily="ui-monospace, monospace" fontWeight={laserActive ? 'bold' : 'normal'}>
+          {eo.state.toUpperCase()} · {laserActive ? 'LSR 1688 FIRING' : isLocked ? 'LRF ACTIVE' : 'STBY'}
         </text>
+        {activeEffector && (
+          <text
+            x={10 * fs}
+            y={36 * fs}
+            fill={activeEffector === 'gun' ? '#ef4444' : '#f59e0b'}
+            fontSize={6.3 * fs}
+            fontFamily="ui-monospace, monospace"
+            fontWeight="bold"
+          >
+            {activeEffector === 'gun' ? '● CIWS 30MM ENGAGING' : '● EW JAMMER ACTIVE'}
+          </text>
+        )}
 
         {/* Top-Right: Zoom, Angular FOV & Atmosphere */}
         <text x={width - 10 * fs} y={18 * fs} fill={hudInk} fontSize={7.2 * fs} fontFamily="ui-monospace, monospace" textAnchor="end" fontWeight="bold">
@@ -583,12 +618,14 @@ export function EoPanel({
             </g>
           )}
 
-          {/* Bottom-Left: Range & Altitude */}
+          {/* Bottom-Left: Range, Slant Range & Altitude */}
           <text x={10 * fs} y={height - 18 * fs} fill={isLightThermal ? '#11161c' : subtleInk} fontSize={6.8 * fs} fontFamily="ui-monospace, monospace" fontWeight="600">
-            ALT {altM > 0 ? `${Math.round(altM)}m` : '--'}
+            ALT {altM > 0 ? `${Math.round(altM)}m` : '--'}{aspectLabel ? ` · ${aspectLabel}` : ''}
           </text>
           <text x={10 * fs} y={height - 9 * fs} fill={hudInk} fontSize={7.2 * fs} fontFamily="ui-monospace, monospace" fontWeight="bold">
-            LRF {rangeM > 0 ? `${Math.round(rangeM)}m` : '--'}
+            {laserActive && slantRangeM > 0
+              ? `SR ${slantRangeM}m · GR ${Math.round(rangeM)}m`
+              : `LRF ${rangeM > 0 ? `${Math.round(rangeM)}m` : '--'}`}
           </text>
 
           {/* Bottom-Right: Speed & Closing Rate */}
@@ -627,6 +664,16 @@ export function EoPanel({
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
+          <button
+            type="button"
+            id="btn-flir-laser"
+            onClick={() => setLaserActive((v) => !v)}
+            title="Toggle 1064nm Laser Target Designator & Slant Rangefinder (PRF 1688)"
+            className={`mil-rocker-btn ${laserActive ? 'flir-lsr-armed' : ''}`}
+            style={{ padding: '2px 6px', fontSize: '8.5px', fontFamily: 'monospace', fontWeight: 800, borderRadius: '4px' }}
+          >
+            LSR
+          </button>
           <button
             type="button"
             id="btn-flir-nuc"
@@ -698,9 +745,18 @@ export function EoPanel({
           timeOfDay={timeOfDay}
           weather={weather}
           nucTriggerCount={nucCount}
+          laserActive={laserActive}
+          activeEffector={activeEffector}
         />
         {renderTargetingHud(340, 164)}
       </div>
+
+      {/* Live Micro-Doppler Blade/Wingbeat Modulation CRT Oscilloscope Strip */}
+      <MicroDopplerStrip
+        airframe={effectiveHint}
+        active={isTracking}
+        quality={track?.quality ?? eo.quality}
+      />
 
       {/* Target Lock Action */}
       <div style={{ display: 'flex', width: '100%', gap: '6px', marginTop: '6px' }}>
@@ -882,6 +938,15 @@ export function EoPanel({
                 </div>
                 <button
                   type="button"
+                  onClick={() => setLaserActive((v) => !v)}
+                  className={`flir-chip-btn ${laserActive ? 'flir-lsr-chip-on' : ''}`}
+                  style={{ padding: '5px 7px', fontSize: '9px', border: '1px solid rgba(255,255,255,0.16)' }}
+                  title="Toggle 1064nm Laser Designator (PRF 1688)"
+                >
+                  LSR
+                </button>
+                <button
+                  type="button"
                   onClick={triggerNuc}
                   className="flir-chip-btn"
                   style={{ padding: '5px 7px', fontSize: '9px', border: '1px solid rgba(255,255,255,0.16)' }}
@@ -903,8 +968,8 @@ export function EoPanel({
             <div
               className="flir-viewport flir-bezel"
               style={{
-                height: '470px',
-                borderRadius: '0 0 11px 11px',
+                height: '452px',
+                borderRadius: 0,
                 border: 'none',
               }}
             >
@@ -917,9 +982,19 @@ export function EoPanel({
                 timeOfDay={timeOfDay}
                 weather={weather}
                 nucTriggerCount={nucCount}
+                laserActive={laserActive}
+                activeEffector={activeEffector}
                 isExpanded
               />
-              {renderTargetingHud(820, 470, true)}
+              {renderTargetingHud(820, 452, true)}
+            </div>
+            <div style={{ padding: '0 8px 8px 8px', background: '#0d1217', borderRadius: '0 0 11px 11px' }}>
+              <MicroDopplerStrip
+                airframe={effectiveHint}
+                active={isTracking}
+                quality={track?.quality ?? eo.quality}
+                isExpanded
+              />
             </div>
           </div>
         </div>

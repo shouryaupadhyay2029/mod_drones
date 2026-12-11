@@ -9,6 +9,7 @@ export interface RadarScopeProps {
   selectedTrackId: number | null;
   onSelectTrack: (trackId: number | null) => void;
   scenarioId?: string;
+  eoZoom?: number;
 }
 
 function getEnvBadge(scenarioId?: string, terrainKind?: string): string {
@@ -28,6 +29,7 @@ export function RadarScope({
   selectedTrackId,
   onSelectTrack,
   scenarioId,
+  eoZoom = 1.0,
 }: RadarScopeProps): React.JSX.Element {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -52,6 +54,9 @@ export function RadarScope({
 
   const scenarioIdRef = useRef<string | undefined>(scenarioId);
   scenarioIdRef.current = scenarioId;
+
+  const eoZoomRef = useRef<number>(eoZoom);
+  eoZoomRef.current = eoZoom;
 
   const hoveredTrackIdRef = useRef<number | null>(null);
 
@@ -86,6 +91,7 @@ export function RadarScope({
             hoveredTrackId: hoveredTrackIdRef.current,
             trailHistory: trailHistoryRef.current,
             scenarioId: scenarioIdRef.current,
+            eoZoom: eoZoomRef.current,
           });
           ctx.restore();
         }
