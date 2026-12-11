@@ -1,5 +1,5 @@
 /* global requestAnimationFrame, cancelAnimationFrame */
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useRef } from 'react';
 
 export interface DroneAsciiSimulationProps {
   className?: string;
@@ -12,14 +12,27 @@ export interface DroneAsciiSimulationProps {
   enableMouseRotate?: boolean;
 }
 
+type PointKind =
+  | 'body'
+  | 'arm'
+  | 'shroud'
+  | 'motor'
+  | 'propeller'
+  | 'prop_blur'
+  | 'camera'
+  | 'lens'
+  | 'antenna'
+  | 'nav_port'
+  | 'nav_stbd';
+
 interface Point3D {
   x: number;
   y: number;
   z: number;
-  nx?: number;
-  ny?: number;
-  nz?: number;
-  kind?: 'body' | 'arm' | 'motor' | 'propeller' | 'camera' | 'antenna';
+  nx: number;
+  ny: number;
+  nz: number;
+  kind: PointKind;
 }
 
 interface AssembledPoint3D extends Point3D {
@@ -30,7 +43,8 @@ interface AssembledPoint3D extends Point3D {
   endProgress: number;
 }
 
-const ASCII_RAMP = ' .:-=+*#%@█';
+// Calibrated 13-step aerospace ASCII density ramp (delicate specular glints -> deep solid shadow)
+const ASCII_RAMP = ' ·.:-=+*#%@▓█';
 
 // All 24 permutations of 4 items for 100% crossing-free 1-to-1 corner matching
 const PERMUTATIONS_4 = [
@@ -46,10 +60,10 @@ function matchRotorsToCorners(
   rows: number,
 ) {
   const corners = [
-    { x: 0, y: 0 },         // C1: Top-Left
-    { x: cols, y: 0 },      // C2: Top-Right
-    { x: 0, y: rows },      // C3: Bottom-Left
-    { x: cols, y: rows },   // C4: Bottom-Right
+    { x: 0, y: 0 },
+    { x: cols, y: 0 },
+    { x: 0, y: rows },
+    { x: cols, y: rows },
   ];
 
   let bestPerm = PERMUTATIONS_4[0]!;
@@ -102,52 +116,55 @@ function normalize3D(x: number, y: number, z: number): [number, number, number] 
 }
 
 function createAssembledModel(basePoints: Point3D[]): AssembledPoint3D[] {
-  const rng = createMulberry32(0x5a18a); // Deterministic seed for reproducible cinematic scatter
+  const rng = createMulberry32(0x5a18a);
 
   return basePoints.map((pt) => {
     let startProgress = 0.0;
-    let endProgress = 0.50;
+    let endProgress = 0.48;
 
-    if (pt.kind === 'arm') {
-      startProgress = 0.15;
+    if (pt.kind === 'arm' || pt.kind === 'shroud') {
+      startProgress = 0.14;
       endProgress = 0.68;
-    } else if (pt.kind === 'motor') {
-      startProgress = 0.28;
-      endProgress = 0.80;
-    } else if (pt.kind === 'camera' || pt.kind === 'antenna') {
+    } else if (pt.kind === 'motor' || pt.kind === 'nav_port' || pt.kind === 'nav_stbd') {
+      startProgress = 0.26;
+      endProgress = 0.78;
+    } else if (pt.kind === 'camera' || pt.kind === 'lens' || pt.kind === 'antenna') {
       startProgress = 0.30;
       endProgress = 0.82;
     }
 
-    // Spherical dispersion in 3D space + directional arm bias
     const theta = rng() * Math.PI * 2;
-    const phi = (rng() - 0.5) * Math.PI * 0.75;
-    const dist = 2.6 + rng() * 4.0;
+    const phi = (rng() - 0.5) * Math.PI * 0.72;
+    const dist = 2.4 + rng() * 3.8;
 
     let biasX = 0;
     let biasZ = 0;
     if (Math.abs(pt.x) > 0.15 || Math.abs(pt.z) > 0.15) {
       const dir = Math.atan2(pt.z, pt.x);
-      biasX = Math.cos(dir) * 1.8;
-      biasZ = Math.sin(dir) * 1.8;
+      biasX = Math.cos(dir) * 1.75;
+      biasZ = Math.sin(dir) * 1.75;
     }
-
-    const scatterX = Math.cos(phi) * Math.cos(theta) * dist + biasX;
-    const scatterY = Math.sin(phi) * (dist * 0.55); // Flatter Y distribution for cinematic widescreen
-    const scatterZ = Math.cos(phi) * Math.sin(theta) * dist + biasZ;
 
     return {
       ...pt,
-      scatterX,
-      scatterY,
-      scatterZ,
+      scatterX: Math.cos(phi) * Math.cos(theta) * dist + biasX,
+      scatterY: Math.sin(phi) * (dist * 0.52),
+      scatterZ: Math.cos(phi) * Math.sin(theta) * dist + biasZ,
       startProgress,
       endProgress,
     };
   });
 }
 
-// Build procedural 3D Tactical Drone Model with true surface normals, 3D volume & crisp details
+/**
+ * High-resolution procedural stealth tactical combat quadrotor (Anduril / Skydio X10D / DRDO silhouette):
+ * - Chamfered hexagonal stealth canopy & dorsal avionics spine with recessed cooling louvers
+ * - Swept dihedral X-truss carbon arms with seamless thick-walled 360° aerodynamic shrouds
+ * - Copper-accented brushless motor stators & top hub bolts
+ * - Multi-axis underslung EO/IR gimbal turret with glowing cyan telephoto & thermal lenses
+ * - Pulsing port/starboard aviation navigation strobes + rear V-dipole telemetry antennas
+ * - Swept tactical landing skids with angled shock struts
+ */
 function generateDroneModel(): Point3D[] {
   const points: Point3D[] = [];
 
@@ -158,67 +175,73 @@ function generateDroneModel(): Point3D[] {
     nx: number,
     ny: number,
     nz: number,
-    kind: Point3D['kind'] = 'body',
+    kind: PointKind = 'body',
   ) => {
     const [normX, normY, normZ] = normalize3D(nx, ny, nz);
     points.push({ x, y, z, nx: normX, ny: normY, nz: normZ, kind });
   };
 
-  // 1. Central Fuselage / Carbon-Fiber Body (Dual-deck faceted plates + cooling vents + bevels)
-  for (let x = -0.42; x <= 0.42; x += 0.028) {
-    for (let z = -0.56; z <= 0.56; z += 0.028) {
-      // Octagonal boundary chamfer
-      if (Math.abs(x) * 1.25 + Math.abs(z) * 0.95 > 0.88) continue;
+  // 1. Stealth-Chamfered Hexagonal Carbon Fuselage (tapered aerodynamic prow & tail)
+  for (let z = -0.68; z <= 0.66; z += 0.022) {
+    // Taper width aggressively toward front sensor nose and rear exhaust tail
+    const halfWidth =
+      z > 0.22
+        ? Math.max(0.14, 0.42 - (z - 0.22) * 0.62)
+        : z < -0.24
+        ? Math.max(0.16, 0.42 - (-0.24 - z) * 0.58)
+        : 0.42;
 
-      // Upper carbon deck (Facing Up)
-      addPt(x, 0.10, z, 0, 1, 0, 'body');
+    for (let x = -halfWidth; x <= halfWidth; x += 0.022) {
+      const edgeNorm = Math.abs(x) / Math.max(0.08, halfWidth);
+      // Faceted stealth crown slope
+      const deckY = 0.095 + (1 - edgeNorm * edgeNorm) * 0.065 * (z > -0.35 && z < 0.38 ? 1 : 0.45);
+      const bellyY = -0.095 + edgeNorm * 0.035;
 
-      // Lower carbon deck (Facing Down)
-      addPt(x, -0.10, z, 0, -1, 0, 'body');
+      // Upper armored deck with longitudinal cooling louver ridges
+      const isLouver =
+        Math.abs(x) > 0.07 && Math.abs(x) < 0.26 && z > -0.32 && z < 0.16 && Math.abs((z + 0.5) % 0.07) < 0.022;
+      addPt(x, deckY + (isLouver ? 0.024 : 0), z, x * 0.9, 1.0, z * 0.25, 'body');
 
-      // Top Deck Longitudinal Heat Vents
-      if (Math.abs(x) > 0.08 && Math.abs(x) < 0.28 && Math.abs(z) < 0.38 && Math.abs(z) > 0.08) {
-        if (Math.abs(z % 0.08) < 0.025) {
-          addPt(x, 0.125, z, x > 0 ? 0.6 : -0.6, 0.8, 0, 'body');
+      // Underside stealth hull belly
+      addPt(x, bellyY, z, x * 0.7, -1.0, z * 0.2, 'body');
+
+      // Sculpted armored side chines (faceted chine walls catch razor-sharp specular highlights!)
+      if (edgeNorm > 0.84 || z > 0.61 || z < -0.63) {
+        for (let y = bellyY; y <= deckY; y += 0.026) {
+          addPt(x, y, z, x * 2.2, y * 0.6, z * 1.4, 'body');
         }
       }
-
-      // Perimeter structural bulkheads and angled edge bevels
-      const isPerimeter =
-        Math.abs(x) > 0.30 || Math.abs(z) > 0.46 || (Math.abs(x) * 1.25 + Math.abs(z) * 0.95 > 0.76);
-      if (isPerimeter) {
-        for (let y = -0.10; y <= 0.10; y += 0.032) {
-          addPt(x, y, z, x * 1.8, y * 0.5, z * 1.8, 'body');
-        }
-      }
     }
   }
 
-  // 2. High-Capacity Battery Pack & Top Avionics Deck Hump
-  for (let x = -0.24; x <= 0.24; x += 0.028) {
-    for (let z = -0.32; z <= 0.22; z += 0.028) {
-      const curve = 1.0 - (x * x) / (0.24 * 0.24) * 0.4;
-      const topY = 0.10 + 0.13 * curve;
-      for (let y = 0.10; y <= topY; y += 0.028) {
-        addPt(x, y, z, x * 1.2, 0.8, z * 0.6, 'body');
-      }
+  // 2. Dorsal Tactical Avionics Canopy Spine & Satellite GNSS Puck
+  for (let z = -0.36; z <= 0.28; z += 0.022) {
+    const w = 0.22 * (1 - Math.abs(z + 0.04) * 0.55);
+    for (let x = -w; x <= w; x += 0.022) {
+      const arch = Math.sqrt(Math.max(0, 1 - (x * x) / Math.max(0.005, w * w)));
+      const yTop = 0.145 + arch * 0.105 * (1 - Math.max(0, z - 0.1) * 1.4);
+      addPt(x, yTop, z, x * 1.4, 0.9, z * 0.5, 'body');
+    }
+  }
+  // GNSS Satellite Receiver Dome
+  for (let theta = 0; theta < Math.PI * 2; theta += 0.22) {
+    for (let r = 0.02; r <= 0.09; r += 0.022) {
+      addPt(r * Math.cos(theta), 0.265, -0.14 + r * Math.sin(theta), Math.cos(theta) * 0.4, 1.0, Math.sin(theta) * 0.4, 'motor');
     }
   }
 
-  // 2b. Satellite GPS Receiver Puck on Avionics Deck
-  for (let theta = 0; theta < Math.PI * 2; theta += 0.26) {
-    for (let r = 0.02; r <= 0.095; r += 0.022) {
-      const px = r * Math.cos(theta);
-      const pz = -0.10 + r * Math.sin(theta);
-      addPt(px, 0.24, pz, px * 2, 1.0, (pz + 0.10) * 2, 'body');
+  // 3. Forward Multi-Axis EO/IR Gimbal Ball Turret + Twin Optical/Thermal Lenses
+  const gimbalCenter = { x: 0, y: -0.075, z: 0.72 };
+  const gimbalRadius = 0.175;
+  // Articulated twin-yoke gimbal mount arms
+  for (const side of [-1, 1]) {
+    for (let y = -0.075; y <= 0.05; y += 0.022) {
+      addPt(side * 0.185, y, 0.68, side, 0.2, 0.5, 'arm');
     }
   }
-
-  // 3. Forward EO/IR Dual Gimbal Turret (Spherical volume & Dual Lens Assembly)
-  const gimbalCenter = { x: 0, y: -0.07, z: 0.68 };
-  const gimbalRadius = 0.17;
-  for (let phi = 0; phi <= Math.PI; phi += 0.16) {
-    for (let theta = 0; theta < Math.PI * 2; theta += 0.20) {
+  // Spherical armored gimbal shell
+  for (let phi = 0.1; phi <= Math.PI - 0.1; phi += 0.13) {
+    for (let theta = 0; theta < Math.PI * 2; theta += 0.16) {
       const rx = gimbalRadius * Math.sin(phi) * Math.cos(theta);
       const ry = gimbalRadius * Math.sin(phi) * Math.sin(theta);
       const rz = gimbalRadius * Math.cos(phi);
@@ -233,139 +256,136 @@ function generateDroneModel(): Point3D[] {
       );
     }
   }
-
-  // 3b. Primary Optical Camera Lens & Bezel Ring
-  for (let theta = 0; theta < Math.PI * 2; theta += 0.18) {
-    const lr = 0.085;
-    const lx = lr * Math.cos(theta);
-    const ly = lr * Math.sin(theta);
-    // Outer lens bezel ring
-    addPt(
-      gimbalCenter.x + lx,
-      gimbalCenter.y + ly,
-      gimbalCenter.z + gimbalRadius + 0.018,
-      lx * 0.8,
-      ly * 0.8,
-      1.0,
-      'camera',
-    );
-    // Inner optical glass element
-    if (theta % 0.36 < 0.18) {
+  // Glowing Primary EO Telephoto Optical Aperture Ring & Glass Core (precision sapphire glass eye)
+  for (let theta = 0; theta < Math.PI * 2; theta += 0.16) {
+    for (let lr = 0.02; lr <= 0.065; lr += 0.02) {
+      const lx = lr * Math.cos(theta);
+      const ly = lr * Math.sin(theta);
       addPt(
-        gimbalCenter.x + lx * 0.5,
-        gimbalCenter.y + ly * 0.5,
-        gimbalCenter.z + gimbalRadius + 0.025,
-        0,
-        0,
+        gimbalCenter.x - 0.015 + lx,
+        gimbalCenter.y + ly,
+        gimbalCenter.z + gimbalRadius + 0.02,
+        lx * 0.5,
+        ly * 0.5,
         1.0,
-        'camera',
+        'lens',
       );
     }
   }
-
-  // 3c. Secondary Thermal IR Camera Port
-  const irCenter = { x: 0.065, y: -0.06, z: 0.85 };
-  for (let theta = 0; theta < Math.PI * 2; theta += 0.3) {
+  // Secondary LWIR Thermal Microbolometer Port
+  for (let theta = 0; theta < Math.PI * 2; theta += 0.26) {
     addPt(
-      irCenter.x + 0.035 * Math.cos(theta),
-      irCenter.y + 0.035 * Math.sin(theta),
-      irCenter.z,
-      0,
-      0,
+      gimbalCenter.x + 0.085 + 0.038 * Math.cos(theta),
+      gimbalCenter.y + 0.02 + 0.038 * Math.sin(theta),
+      gimbalCenter.z + gimbalRadius + 0.012,
+      0.2,
+      0.1,
       1.0,
-      'camera',
+      'lens',
     );
   }
 
-  // 4. Rear Dual Angled Telemetry & Video Antennas
+  // 4. Rear Dual Swept V-Dipole Telemetry & Video Antennas
   for (const sign of [-1, 1]) {
-    const ax = sign * 0.10;
-    for (let y = 0.10; y <= 0.42; y += 0.028) {
-      addPt(ax, y, -0.60, sign * 0.4, 0.7, -0.6, 'antenna');
+    for (let s = 0; s <= 1.0; s += 0.055) {
+      const ax = sign * (0.11 + s * 0.18);
+      const ay = 0.09 + s * 0.42;
+      const az = -0.58 - s * 0.18;
+      addPt(ax, ay, az, sign * 0.5, 0.7, -0.5, s > 0.82 ? 'motor' : 'antenna');
     }
-    // Angled whip antenna tip
-    addPt(ax + sign * 0.04, 0.46, -0.65, sign * 0.5, 0.6, -0.6, 'antenna');
-    addPt(ax + sign * 0.08, 0.50, -0.70, sign * 0.6, 0.5, -0.6, 'antenna');
   }
 
-  // 5. Four Carbon-Fiber Motor Arms with 4-Spoke Ducted Rotor Guards
+  // 5. Four Swept Dihedral Carbon Arms, Brushless Motor Bells & High-Density Aerodynamic Ducted Shrouds
   const armAngles = [Math.PI / 4, (3 * Math.PI) / 4, (5 * Math.PI) / 4, (7 * Math.PI) / 4];
-  const armLength = 1.55;
+  const armLength = 1.56;
   const guardRadius = 0.62;
 
-  for (const angle of armAngles) {
+  armAngles.forEach((angle, armIdx) => {
     const cosA = Math.cos(angle);
     const sinA = Math.sin(angle);
     const perpX = -sinA;
     const perpZ = cosA;
 
-    // Reinforced tubular arm trusses
-    for (let r = 0.28; r <= armLength; r += 0.024) {
-      addPt(r * cosA, 0.03, r * sinA, 0, 1, 0, 'arm');
-      addPt(r * cosA, -0.05, r * sinA, 0, -1, 0, 'arm');
-      addPt(r * cosA + perpX * 0.038, -0.01, r * sinA + perpZ * 0.038, perpX, 0, perpZ, 'arm');
-      addPt(r * cosA - perpX * 0.038, -0.01, r * sinA - perpZ * 0.038, -perpX, 0, -perpZ, 'arm');
+    // Tapered dihedral carbon truss arm (slight upward sweep toward motor pod!)
+    for (let r = 0.28; r <= armLength; r += 0.02) {
+      const t = (r - 0.28) / (armLength - 0.28);
+      const yArm = 0.01 + t * 0.06;
+      const halfThick = 0.055 * (1 - t * 0.35);
+      addPt(r * cosA, yArm + 0.042, r * sinA, 0, 1, 0, 'arm');
+      addPt(r * cosA, yArm - 0.045, r * sinA, 0, -1, 0, 'arm');
+      addPt(r * cosA + perpX * halfThick, yArm, r * sinA + perpZ * halfThick, perpX, 0.15, perpZ, 'arm');
+      addPt(r * cosA - perpX * halfThick, yArm, r * sinA - perpZ * halfThick, -perpX, 0.15, -perpZ, 'arm');
     }
 
-    // Heavy-duty Brushless Motor Stator Pod
     const mx = armLength * cosA;
     const mz = armLength * sinA;
-    for (let my = -0.12; my <= 0.13; my += 0.028) {
-      for (let theta = 0; theta < Math.PI * 2; theta += 0.28) {
-        const mr = 0.15;
+    const mBaseY = 0.07;
+
+    // Ribbed Brushless Motor Stator Bell (terracotta copper-coil core accent!)
+    for (let my = mBaseY - 0.11; my <= mBaseY + 0.10; my += 0.024) {
+      for (let theta = 0; theta < Math.PI * 2; theta += 0.22) {
+        const mr = 0.145;
         const cx = mr * Math.cos(theta);
         const cz = mr * Math.sin(theta);
-        addPt(mx + cx, my, mz + cz, cx * 1.5, 0.2, cz * 1.5, 'motor');
+        addPt(mx + cx, my, mz + cz, cx * 1.6, 0.2, cz * 1.6, 'motor');
       }
     }
-    // Motor Bell Top Dome Cap & Shaft Bolt
-    for (let r = 0.02; r <= 0.145; r += 0.028) {
-      for (let theta = 0; theta < Math.PI * 2; theta += 0.36) {
-        addPt(mx + r * Math.cos(theta), 0.14, mz + r * Math.sin(theta), 0, 1, 0, 'motor');
+    // Motor Hub Top Cap & Spinner Cone
+    for (let r = 0.02; r <= 0.14; r += 0.025) {
+      for (let theta = 0; theta < Math.PI * 2; theta += 0.3) {
+        addPt(mx + r * Math.cos(theta), mBaseY + 0.115, mz + r * Math.sin(theta), 0, 1, 0, 'motor');
       }
     }
 
-    // 360-Degree Circular Rotor Guard Duct around each motor
-    for (let theta = 0; theta < Math.PI * 2; theta += 0.055) {
-      const gx = guardRadius * Math.cos(theta);
-      const gz = guardRadius * Math.sin(theta);
-
-      // Upper guard rim (facing upward & outward)
-      addPt(mx + gx, 0.08, mz + gz, gx * 0.8, 0.6, gz * 0.8, 'arm');
-      // Lower guard rim (facing downward & outward)
-      addPt(mx + gx, -0.05, mz + gz, gx * 0.8, -0.6, gz * 0.8, 'arm');
-      // Outer duct aerodynamic shroud (facing pure outward for crisp rim light)
-      addPt(mx + (guardRadius + 0.022) * Math.cos(theta), 0.015, mz + (guardRadius + 0.022) * Math.sin(theta), gx, 0, gz, 'arm');
+    // Ultra-Smooth 360-Degree Aerodynamic Ducted Rotor Shroud (dense 0.026 rad step = razor-clean continuous rings!)
+    for (let theta = 0; theta < Math.PI * 2; theta += 0.026) {
+      const gx = Math.cos(theta);
+      const gz = Math.sin(theta);
+      // Upper beveled shroud intake lip
+      addPt(mx + guardRadius * gx, mBaseY + 0.085, mz + guardRadius * gz, gx * 0.7, 0.72, gz * 0.7, 'shroud');
+      // Outer cylindrical shroud wall (upper-mid + lower-mid for solid 3D ring thickness)
+      addPt(mx + (guardRadius + 0.028) * gx, mBaseY + 0.03, mz + (guardRadius + 0.028) * gz, gx, 0.15, gz, 'shroud');
+      addPt(mx + (guardRadius + 0.028) * gx, mBaseY - 0.03, mz + (guardRadius + 0.028) * gz, gx, -0.15, gz, 'shroud');
+      // Lower exhaust shroud lip
+      addPt(mx + guardRadius * gx, mBaseY - 0.075, mz + guardRadius * gz, gx * 0.7, -0.72, gz * 0.7, 'shroud');
     }
 
-    // Guard radial reinforcement spokes (4 spokes per motor at 0°, 90°, 180°, 270°)
-    for (let spokeAngle = 0; spokeAngle < Math.PI * 2; spokeAngle += Math.PI / 2) {
-      const sc = Math.cos(spokeAngle);
-      const ss = Math.sin(spokeAngle);
-      for (let gr = 0.15; gr <= guardRadius; gr += 0.038) {
-        addPt(mx + gr * sc, 0.01, mz + gr * ss, -ss * 0.5, 0.8, sc * 0.5, 'arm');
+    // 4 Aerodynamic Radial Shroud Struts
+    for (let s = 0; s < 4; s++) {
+      const sa = angle + (s * Math.PI) / 2;
+      const sc = Math.cos(sa);
+      const ss = Math.sin(sa);
+      for (let gr = 0.15; gr <= guardRadius; gr += 0.03) {
+        addPt(mx + gr * sc, mBaseY - 0.04, mz + gr * ss, -ss * 0.4, 0.9, sc * 0.4, 'arm');
       }
     }
-  }
 
-  // 6. Tactical Landing Gear Skids & Structural Support Struts
+    // Aviation Navigation Strobe Pods on Front Two Ducts (Port Red / Starboard Emerald)
+    if (armIdx === 0 || armIdx === 1) {
+      const navKind: PointKind = armIdx === 1 ? 'nav_port' : 'nav_stbd';
+      const nx = mx + (guardRadius + 0.045) * cosA;
+      const nz = mz + (guardRadius + 0.045) * sinA;
+      for (let dy = -0.025; dy <= 0.025; dy += 0.025) {
+        addPt(nx, mBaseY + dy, nz, cosA, 0.2, sinA, navKind);
+        addPt(nx + perpX * 0.025, mBaseY + dy, nz + perpZ * 0.025, cosA, 0.2, sinA, navKind);
+      }
+    }
+  });
+
+  // 6. Swept Tactical Landing Skids & Diagonal Carbon Struts
   for (const signX of [-1, 1]) {
-    const sx = signX * 0.44;
-    // Longitudinal skid tube
-    for (let sz = -0.58; sz <= 0.58; sz += 0.028) {
-      const tipCurve = Math.abs(sz) > 0.46 ? (Math.abs(sz) - 0.46) * 0.75 : 0;
-      addPt(sx, -0.28 + tipCurve, sz, signX * 0.8, -0.6, sz * 0.3, 'body');
+    const sx = signX * 0.48;
+    for (let sz = -0.62; sz <= 0.64; sz += 0.022) {
+      const tipCurve = Math.abs(sz) > 0.48 ? (Math.abs(sz) - 0.48) * 0.92 : 0;
+      addPt(sx, -0.31 + tipCurve, sz, signX * 0.8, -0.6, sz * 0.25, 'arm');
+      addPt(sx, -0.285 + tipCurve, sz, signX * 0.8, 0.5, sz * 0.25, 'arm');
     }
-    // Vertical mounting legs
-    for (let sy = -0.28; sy <= -0.10; sy += 0.028) {
-      addPt(sx, sy, 0.30, signX * 0.9, 0, 0.3, 'body');
-      addPt(sx, sy, -0.30, signX * 0.9, 0, -0.3, 'body');
-    }
-    // Angled cross-braces
-    for (let t = 0; t <= 1.0; t += 0.2) {
-      const bx = sx * (1.0 - t * 0.3);
-      const by = -0.10 - t * 0.18;
-      addPt(bx, by, 0.0, signX * 0.7, -0.4, 0, 'body');
+    // Angled twin support struts
+    for (let t = 0; t <= 1.0; t += 0.07) {
+      const bx = signX * (0.31 + t * 0.17);
+      const by = -0.09 - t * 0.22;
+      addPt(bx, by, 0.30, signX * 0.9, 0.2, 0.3, 'arm');
+      addPt(bx, by, -0.32, signX * 0.9, 0.2, -0.3, 'arm');
     }
   }
 
@@ -375,28 +395,22 @@ function generateDroneModel(): Point3D[] {
 export function DroneAsciiSimulation({
   className = '',
   style,
-  color = '#050505',
   backgroundColor = 'transparent',
-  fontSize = 11,
   autoRotate = true,
-  rotationSpeed = 0.012,
+  rotationSpeed = 0.011,
   enableMouseRotate = true,
 }: DroneAsciiSimulationProps): React.JSX.Element {
   const containerRef = useRef<HTMLDivElement | null>(null);
-  const preRef = useRef<HTMLPreElement | null>(null);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const svgRef = useRef<SVGSVGElement | null>(null);
 
-  // Card DOM refs to get exact pixel anchor coordinates
   const card1Ref = useRef<HTMLDivElement | null>(null);
   const card2Ref = useRef<HTMLDivElement | null>(null);
   const card3Ref = useRef<HTMLDivElement | null>(null);
   const card4Ref = useRef<HTMLDivElement | null>(null);
 
-  const [asciiText, setAsciiText] = useState<string>('');
   const isRotating = autoRotate;
-  const activeColor = color;
 
-  // SVG HUD Leader Line direct DOM refs for 60fps synchronous tracking
   const lineTlRef = useRef<SVGPathElement | null>(null);
   const lineTrRef = useRef<SVGPathElement | null>(null);
   const lineBlRef = useRef<SVGPathElement | null>(null);
@@ -407,27 +421,24 @@ export function DroneAsciiSimulation({
   const reticleBlRef = useRef<SVGGElement | null>(null);
   const reticleBrRef = useRef<SVGGElement | null>(null);
 
-  // Layout cache to avoid layout thrashing during 60fps loop
   const layoutRef = useRef({
     c1: { x: 310, y: 90 },
     c2: { x: 1100, y: 90 },
     c3: { x: 310, y: 650 },
     c4: { x: 1100, y: 650 },
-    preLeft: 0,
-    preTop: 0,
-    preWidth: 1040,
-    preHeight: 620,
+    stageLeft: 0,
+    stageTop: 0,
+    stageWidth: 1040,
+    stageHeight: 620,
   });
 
-  // 3D Angles: start at an engaging isometric top-down perspective (~36 deg pitch)
-  const anglesRef = useRef({ yaw: 0.5, pitch: 0.62, roll: 0.0 });
+  const anglesRef = useRef({ yaw: 0.52, pitch: 0.58, roll: 0.0 });
   const propAngleRef = useRef(0);
   const isDraggingRef = useRef(false);
   const lastMousePosRef = useRef({ x: 0, y: 0 });
   const baseModelRef = useRef<AssembledPoint3D[]>(createAssembledModel(generateDroneModel()));
   const assemblyStartTimeRef = useRef<number | null>(null);
 
-  // Scroll tracking refs for companion flight mechanics
   const scrollerRef = useRef<HTMLElement | null>(null);
   const lastScrollTopRef = useRef<number>(0);
   const lastScrollTimeRef = useRef<number>(performance.now());
@@ -437,7 +448,6 @@ export function DroneAsciiSimulation({
   const dynamicPitchRef = useRef<number>(0);
   const wasScrolledRef = useRef<boolean>(false);
 
-  // Mouse drag listeners for interactive 3D inspection
   const handleMouseDown = (e: React.MouseEvent) => {
     if (!enableMouseRotate) return;
     isDraggingRef.current = true;
@@ -458,7 +468,6 @@ export function DroneAsciiSimulation({
     isDraggingRef.current = false;
   };
 
-  // Recompute layout bounds when window resizes or component mounts
   const updateLayoutBounds = () => {
     if (!containerRef.current) return;
     const contW = containerRef.current.clientWidth || window.innerWidth;
@@ -468,40 +477,47 @@ export function DroneAsciiSimulation({
     const c2 = card2Ref.current;
     const c3 = card3Ref.current;
     const c4 = card4Ref.current;
-    const pre = preRef.current;
+    const cvs = canvasRef.current;
 
     const standoff = 24;
 
-    const c1Pos = c1 && c1.offsetWidth > 50
-      ? { x: c1.offsetLeft + c1.offsetWidth + standoff, y: c1.offsetTop + c1.offsetHeight / 2 }
-      : { x: 338, y: 86 };
+    const c1Pos =
+      c1 && c1.offsetWidth > 50
+        ? { x: c1.offsetLeft + c1.offsetWidth + standoff, y: c1.offsetTop + c1.offsetHeight / 2 }
+        : { x: 338, y: 86 };
 
-    const c2Pos = c2 && c2.offsetWidth > 50
-      ? { x: c2.offsetLeft - standoff, y: c2.offsetTop + c2.offsetHeight / 2 }
-      : { x: contW - 338, y: 86 };
+    const c2Pos =
+      c2 && c2.offsetWidth > 50
+        ? { x: c2.offsetLeft - standoff, y: c2.offsetTop + c2.offsetHeight / 2 }
+        : { x: contW - 338, y: 86 };
 
-    const c3Pos = c3 && c3.offsetWidth > 50
-      ? { x: c3.offsetLeft + c3.offsetWidth + standoff, y: c3.offsetTop + c3.offsetHeight / 2 }
-      : { x: 338, y: contH - 86 };
+    const c3Pos =
+      c3 && c3.offsetWidth > 50
+        ? { x: c3.offsetLeft + c3.offsetWidth + standoff, y: c3.offsetTop + c3.offsetHeight / 2 }
+        : { x: 338, y: contH - 86 };
 
-    const c4Pos = c4 && c4.offsetWidth > 50
-      ? { x: c4.offsetLeft - standoff, y: c4.offsetTop + c4.offsetHeight / 2 }
-      : { x: contW - 338, y: contH - 86 };
+    const c4Pos =
+      c4 && c4.offsetWidth > 50
+        ? { x: c4.offsetLeft - standoff, y: c4.offsetTop + c4.offsetHeight / 2 }
+        : { x: contW - 338, y: contH - 86 };
 
-    const preWidth = pre && pre.offsetWidth > 200 ? pre.offsetWidth : Math.min(contW, 1080);
-    const preHeight = pre && pre.offsetHeight > 150 ? pre.offsetHeight : Math.min(contH, 640);
-    const preLeft = pre && pre.offsetWidth > 200 ? pre.offsetLeft : (contW - preWidth) / 2;
-    const preTop = pre && pre.offsetHeight > 150 ? pre.offsetTop : (contH - preHeight) / 2;
+    const isMobile = contW <= 768;
+    const stageWidth =
+      cvs && cvs.offsetWidth > 180 ? cvs.offsetWidth : isMobile ? Math.min(contW - 12, 390) : Math.min(contW - 120, 1080);
+    const stageHeight =
+      cvs && cvs.offsetHeight > 140 ? cvs.offsetHeight : isMobile ? Math.min(contH * 0.56, 400) : Math.min(contH - 60, 640);
+    const stageLeft = cvs && cvs.offsetWidth > 180 ? cvs.offsetLeft : (contW - stageWidth) / 2;
+    const stageTop = cvs && cvs.offsetHeight > 140 ? cvs.offsetTop : (contH - stageHeight) / 2;
 
     layoutRef.current = {
       c1: c1Pos,
       c2: c2Pos,
       c3: c3Pos,
       c4: c4Pos,
-      preLeft,
-      preTop,
-      preWidth,
-      preHeight,
+      stageLeft,
+      stageTop,
+      stageWidth,
+      stageHeight,
     };
 
     if (svgRef.current) {
@@ -518,12 +534,11 @@ export function DroneAsciiSimulation({
     if (typeof ResizeObserver !== 'undefined') {
       resizeObserver = new ResizeObserver(() => updateLayoutBounds());
       if (containerRef.current) resizeObserver.observe(containerRef.current);
-      if (preRef.current) resizeObserver.observe(preRef.current);
+      if (canvasRef.current) resizeObserver.observe(canvasRef.current);
     }
 
     const timer = setTimeout(updateLayoutBounds, 120);
 
-    // Bind closest scroll root container
     if (containerRef.current) {
       scrollerRef.current = containerRef.current.closest<HTMLElement>('[data-scroll-root]');
     }
@@ -544,11 +559,29 @@ export function DroneAsciiSimulation({
   useEffect(() => {
     let animId: number;
     const armAngles = [Math.PI / 4, (3 * Math.PI) / 4, (5 * Math.PI) / 4, (7 * Math.PI) / 4];
-    const armLength = 1.55;
-    const ASSEMBLY_DURATION = 1.8;
+    const armLength = 1.56;
+    const ASSEMBLY_DURATION = 1.75;
 
-    // Key directional studio light vector (Top-Left-Front)
-    const lightDir: [number, number, number] = [0.45, 0.80, -0.40];
+    // 3-Point Studio Lighting Rig (Key Upper-Left-Front + Soft Fill Right)
+    const keyLight: [number, number, number] = normalize3D(0.46, 0.82, -0.34);
+    const fillLight: [number, number, number] = normalize3D(-0.62, 0.35, -0.58);
+
+    // Reusable typed buffers (zero per-frame GC allocation!)
+    let bufCols = 0;
+    let bufRows = 0;
+    let zBuffer = new Float32Array(0);
+    let charIdxBuf = new Uint8Array(0);
+    let styleIdxBuf = new Uint8Array(0);
+
+    const ensureBuffers = (cols: number, rows: number) => {
+      if (cols === bufCols && rows === bufRows) return;
+      bufCols = cols;
+      bufRows = rows;
+      const total = cols * rows;
+      zBuffer = new Float32Array(total);
+      charIdxBuf = new Uint8Array(total);
+      styleIdxBuf = new Uint8Array(total);
+    };
 
     const render = (now: number) => {
       const currentTime = typeof now === 'number' && now > 0 ? now : performance.now();
@@ -558,11 +591,11 @@ export function DroneAsciiSimulation({
       const elapsed = Math.max(0, (currentTime - assemblyStartTimeRef.current) / 1000);
       const globalProgress = Math.min(1.0, elapsed / ASSEMBLY_DURATION);
 
-      if (layoutRef.current.preWidth < 200 && preRef.current && preRef.current.offsetWidth > 200) {
+      if (layoutRef.current.stageWidth < 180 && canvasRef.current && canvasRef.current.offsetWidth > 180) {
         updateLayoutBounds();
       }
 
-      // --- SCROLL-DRIVEN FLIGHT KINEMATICS & COMPANION NAVIGATION ---
+      // --- SCROLL-DRIVEN FLIGHT KINEMATICS & COMPANION ESCORT ---
       let scrollProgress = 0;
       let scrollDelta = 0;
       if (!scrollerRef.current) {
@@ -586,16 +619,13 @@ export function DroneAsciiSimulation({
         lastScrollTopRef.current = sTop;
         lastScrollTimeRef.current = nowScrollTime;
 
-        // Smooth scroll velocity (damped inertia)
         scrollVelRef.current += (rawVel - scrollVelRef.current) * 0.14;
         scrollDelta = scrollVelRef.current;
       }
 
-      // Smooth lerp smoothedScrollRef towards actual scroll progress
       smoothedScrollRef.current += (scrollProgress - smoothedScrollRef.current) * 0.10;
       const sP = smoothedScrollRef.current;
 
-      // When returning to hero top, restore layout bounds so leader lines connect with 100% precision
       if (sP <= 0.005) {
         if (wasScrolledRef.current) {
           wasScrolledRef.current = false;
@@ -605,7 +635,6 @@ export function DroneAsciiSimulation({
         wasScrolledRef.current = true;
       }
 
-      // Escort phase ramps up immediately when scrolling starts (0 to 1 over first 5% of scroll)
       const escortPhase = Math.min(1.0, Math.max(0, sP / 0.05));
 
       if (isRotating && !isDraggingRef.current) {
@@ -613,28 +642,18 @@ export function DroneAsciiSimulation({
         anglesRef.current.yaw += rotationSpeed + swirlBoost;
       }
 
-      // Propeller spin accelerates dynamically when escorting and flying
-      const propSpeed = 0.38 + escortPhase * 0.24 + Math.min(0.4, Math.abs(scrollDelta) * 0.001);
+      const propSpeed = 0.42 + escortPhase * 0.25 + Math.min(0.42, Math.abs(scrollDelta) * 0.001);
       propAngleRef.current += propSpeed;
 
-      // Aerodynamic bank and pitch response while scrolling
       const bankAngle = Math.max(-0.45, Math.min(0.45, -scrollDelta * 0.00028));
       const climbPitch = Math.max(-0.35, Math.min(0.35, scrollDelta * 0.00018));
       dynamicBankRef.current += (bankAngle - dynamicBankRef.current) * 0.12;
       dynamicPitchRef.current += (climbPitch - dynamicPitchRef.current) * 0.12;
 
-      // Hero exit progress: begins immediately as soon as user scrolls even a tiny bit!
-      // At sTop = 0: heroExit = 0.
-      // By sP = 0.02 (approx 60-80px of scrolling), heroExit = 1.0 (completely faded out).
       const heroExit = Math.min(1.0, Math.max(0, sP / 0.02));
       const hudHeroOpacity = Math.max(0, 1.0 - heroExit);
-
-      // Hero HUD entrance during initial assembly
-      const hudAssemblyProgress = Math.min(1.0, Math.max(0, (globalProgress - 0.70) / 0.30));
-      const hudAssemblyEase = cubicEaseOut(hudAssemblyProgress);
-
-      // Combined HUD opacity: only visible in Hero; fades out smoothly on scroll
-      const activeHudOpacity = hudAssemblyEase * hudHeroOpacity;
+      const hudAssemblyProgress = Math.min(1.0, Math.max(0, (globalProgress - 0.68) / 0.32));
+      const activeHudOpacity = cubicEaseOut(hudAssemblyProgress) * hudHeroOpacity;
       const isHudHidden = activeHudOpacity <= 0.005;
 
       if (svgRef.current) {
@@ -670,29 +689,12 @@ export function DroneAsciiSimulation({
       updateFeatureCard(card3Ref.current, -1);
       updateFeatureCard(card4Ref.current, 1);
 
-      // Dynamic Flight Path: Translate, Scale, and Float
-      // Hero (sP = 0): Center, scale 1.0, 0px X, 0px Y
-      // As user scrolls: drone descends into flight motion, shrinks in size down to ~0.40,
-      // and escorts the user alongside the content on the right flank all the way down to the footer!
-      // Footer entry: sP 0.85 → 0.95 — drone transitions to bright orange so it stays
-      // visible against the dark footer background instead of vanishing.
       const footerEnter = Math.min(1.0, Math.max(0, (sP - 0.85) / 0.10));
-      const overallDroneOpacity = 1.0; // never fade out — color change handles visibility
 
-      // Lerp color channels: normal (#050505) → vivid orange (#ff6b1a) in footer
-      const cr = Math.round(5   + footerEnter * (255 - 5));   // 5   → 255
-      const cg = Math.round(5   + footerEnter * (107 - 5));   // 5   → 107
-      const cb = Math.round(5   + footerEnter * (26  - 5));   // 5   → 26
-      const droneColor = `rgb(${cr},${cg},${cb})`;
-
-      // Responsive Grid & Sizing: Adaptive for mobile vs desktop screens
       const contW = containerRef.current?.clientWidth || (typeof window !== 'undefined' ? window.innerWidth : 1200);
       const isMobile = contW <= 768;
       const isTinyMobile = contW <= 430;
 
-      // Flank translation & scale:
-      // Desktop: drifts 34-38.5vw right, shrinks to 0.35x
-      // Mobile: drifts 22-25vw right, descends +26..30vh below center (~76% down viewport, safely above bottom edge) and scales to 0.50x
       const section4Shift = Math.min(1.0, Math.max(0, (sP - 0.45) / 0.15));
       const targetTransX = isMobile
         ? escortPhase * (isTinyMobile ? 22 : 25)
@@ -700,67 +702,183 @@ export function DroneAsciiSimulation({
       const targetTransY = isMobile
         ? escortPhase * (26 + sP * 4)
         : escortPhase * (29 + sP * 4);
-      const droneScale = isMobile
-        ? 1.0 - escortPhase * 0.50 // Mobile: 1.0 -> 0.50 (clearly visible companion while scrolling)
-        : 1.0 - escortPhase * 0.65; // Desktop: 1.0 -> 0.35
-
-      // Dynamic flying bob & aerodynamic bank wobble while moving
+      const droneScale = isMobile ? 1.0 - escortPhase * 0.50 : 1.0 - escortPhase * 0.64;
       const flightWobble = Math.sin(currentTime * 0.0035) * (escortPhase > 0.2 ? 5 : 3);
 
-      if (preRef.current) {
-        preRef.current.style.transform = `translate3d(calc(${targetTransX}vw + 0px), calc(${targetTransY}vh + ${flightWobble}px), 0) scale(${droneScale.toFixed(3)})`;
-        preRef.current.style.opacity = overallDroneOpacity.toFixed(3);
-        preRef.current.style.color = droneColor;
-        // In footer: add a warm glow shadow so orange pops against dark background
-        preRef.current.style.textShadow = footerEnter > 0.05
-          ? `0 0 ${Math.round(6 * footerEnter)}px rgba(255,107,26,${(0.6 * footerEnter).toFixed(2)})`
-          : '0 0 1px rgba(0,0,0,0.35)';
+      const cvs = canvasRef.current;
+      if (cvs) {
+        cvs.style.transform = `translate3d(calc(${targetTransX}vw + 0px), calc(${targetTransY}vh + ${flightWobble}px), 0) scale(${droneScale.toFixed(3)})`;
       }
 
-      // Generate dynamic 3-blade spinning propellers cleanly contained inside ducted guards
-      const dynamicProps: Point3D[] = [];
-      const propRadius = 0.40;
+      // High-density responsive ASCII resolution (2.4x crisper than legacy 11px <pre>!)
+      const cols = isTinyMobile ? 84 : isMobile ? 96 : 216;
+      const rows = isTinyMobile ? 54 : isMobile ? 60 : 94;
+      const cellW = isTinyMobile ? 4.4 : isMobile ? 4.8 : 5.0;
+      const cellH = isTinyMobile ? 6.6 : isMobile ? 7.0 : 6.8;
+      const cssW = Math.round(cols * cellW);
+      const cssH = Math.round(rows * cellH);
 
-      const propProgress = Math.min(1.0, Math.max(0, (globalProgress - 0.50) / 0.50));
-      const propEase = cubicEaseOut(propProgress);
+      ensureBuffers(cols, rows);
+      zBuffer.fill(-Infinity);
+      charIdxBuf.fill(0);
+      styleIdxBuf.fill(0);
 
-      if (propEase > 0.02) {
-        armAngles.forEach((angle, idx) => {
-          const mx = armLength * Math.cos(angle);
-          const mz = armLength * Math.sin(angle);
-          const my = 0.10;
-          const dir = idx % 2 === 0 ? 1 : -1;
-          const currentPropAngle = propAngleRef.current * dir;
-          const currentPropRadius = propRadius * propEase;
+      const scaleX = isTinyMobile ? 48 : isMobile ? 58 : 138;
+      const scaleY = isTinyMobile ? 24 : isMobile ? 29 : 72;
 
-          // Tri-blade propeller with aerodynamic twist
-          for (let b = 0; b < 3; b++) {
-            const bladeAngle = currentPropAngle + (b * (2 * Math.PI)) / 3;
-            const cosB = Math.cos(bladeAngle);
-            const sinB = Math.sin(bladeAngle);
+      const escortPitchBias = escortPhase * 0.10;
+      const basePitch = anglesRef.current.pitch + dynamicPitchRef.current + escortPitchBias;
+      const effectivePitch = Math.max(0.15, Math.min(1.25, basePitch));
+      const effectiveYaw = anglesRef.current.yaw + dynamicBankRef.current * 0.45;
+      const cosY = Math.cos(effectiveYaw);
+      const sinY = Math.sin(effectiveYaw);
+      const cosP = Math.cos(effectivePitch);
+      const sinP = Math.sin(effectivePitch);
+      const distance = 4.15;
 
-            for (let r = 0.06; r <= currentPropRadius; r += 0.035) {
-              dynamicProps.push({
-                x: mx + r * cosB,
-                y: my + (r / propRadius) * 0.02,
-                z: mz + r * sinB,
-                nx: -sinB * 0.4,
-                ny: 0.9,
-                nz: cosB * 0.4,
-                kind: 'propeller',
-              });
-            }
-          }
+      // 1. Project the 4 rotor hubs for zero-crossing HUD leader lines & reticles
+      const projectedRotors: Array<{ screenX: number; screenY: number }> = [];
+      for (const angle of armAngles) {
+        const mx = armLength * Math.cos(angle);
+        const my = 0.08;
+        const mz = armLength * Math.sin(angle);
+        const x1 = mx * cosY - mz * sinY;
+        const z1 = mx * sinY + mz * cosY;
+        const y2 = my * cosP - z1 * sinP;
+        const z2 = my * sinP + z1 * cosP;
+        const invZ = 1 / Math.max(0.1, z2 + distance);
+        projectedRotors.push({
+          screenX: cols / 2 + x1 * invZ * scaleX,
+          screenY: rows / 2 - y2 * invZ * scaleY,
         });
       }
 
-      // Compute 3D point positions with scatter-and-reassemble interpolation
-      const basePoints = baseModelRef.current;
-      const computedBasePoints: Point3D[] = new Array(basePoints.length);
+      const { tlPt, trPt, blPt, brPt } = matchRotorsToCorners(projectedRotors, cols, rows);
+      const { c1, c2, c3, c4, stageLeft, stageTop, stageWidth, stageHeight } = layoutRef.current;
 
+      const toPx = (pt: { screenX: number; screenY: number }) => ({
+        x: stageLeft + (pt.screenX / cols) * stageWidth,
+        y: stageTop + (pt.screenY / rows) * stageHeight,
+      });
+
+      if (!isHudHidden) {
+        const reticleAngle = (currentTime * 0.0022) % (Math.PI * 2);
+        const updateReticleGroup = (
+          pathEl: SVGPathElement | null,
+          reticleEl: SVGGElement | null,
+          cardPos: { x: number; y: number },
+          rotorPt: { x: number; y: number },
+          isRightSide: boolean,
+        ) => {
+          if (!pathEl || !reticleEl) return;
+          const doglegX = cardPos.x + (isRightSide ? -44 : 44);
+          pathEl.setAttribute('d', `M ${cardPos.x} ${cardPos.y} L ${doglegX} ${cardPos.y} L ${rotorPt.x} ${rotorPt.y}`);
+          reticleEl.setAttribute(
+            'transform',
+            `translate(${rotorPt.x}, ${rotorPt.y}) rotate(${(reticleAngle * 180) / Math.PI})`,
+          );
+        };
+
+        updateReticleGroup(lineTlRef.current, reticleTlRef.current, c1, toPx(tlPt), false);
+        updateReticleGroup(lineTrRef.current, reticleTrRef.current, c2, toPx(trPt), true);
+        updateReticleGroup(lineBlRef.current, reticleBlRef.current, c3, toPx(blPt), false);
+        updateReticleGroup(lineBrRef.current, reticleBrRef.current, c4, toPx(brPt), true);
+      }
+
+      // 2. Project & Shade Static + Assembling Airframe + High-RPM Swept Motion-Blur Propellers
+      const projectPoint = (
+        px: number,
+        py: number,
+        pz: number,
+        nx: number,
+        ny: number,
+        nz: number,
+        kind: PointKind,
+      ) => {
+        const x1 = px * cosY - pz * sinY;
+        const z1 = px * sinY + pz * cosY;
+        const y2 = py * cosP - z1 * sinP;
+        const z2 = py * sinP + z1 * cosP;
+        const zFinal = z2 + distance;
+        if (zFinal <= 0.12) return;
+
+        const invZ = 1 / zFinal;
+        const sx = Math.floor(cols / 2 + x1 * invZ * scaleX);
+        const sy = Math.floor(rows / 2 - y2 * invZ * scaleY);
+        if (sx < 0 || sx >= cols || sy < 0 || sy >= rows) return;
+
+        const idx = sy * cols + sx;
+        if (invZ <= zBuffer[idx]!) return;
+        zBuffer[idx] = invZ;
+
+        // World-to-camera normal transform
+        const nx1 = nx * cosY - nz * sinY;
+        const nz1 = nx * sinY + nz * cosY;
+        const ny2 = ny * cosP - nz1 * sinP;
+        const nz2 = ny * sinP + nz1 * cosP;
+        const nx2 = nx1;
+
+        // 3-Point Studio Shading: Key Lambert + Soft Fill + Sharp Blinn-Phong Specular + Grazing Fresnel Rim
+        const keyDiff = Math.max(0, nx2 * keyLight[0] + ny2 * keyLight[1] + nz2 * keyLight[2]);
+        const fillDiff = Math.max(0, nx2 * fillLight[0] + ny2 * fillLight[1] + nz2 * fillLight[2]);
+
+        const hx = keyLight[0];
+        const hy = keyLight[1];
+        const hz = keyLight[2] - 1.0;
+        const hLen = Math.sqrt(hx * hx + hy * hy + hz * hz) || 1;
+        const ndotH = (nx2 * hx + ny2 * hy + nz2 * hz) / hLen;
+        const specular = Math.pow(Math.max(0, ndotH), 22);
+        const rim = Math.pow(1.0 - Math.abs(nz2), 2.8);
+        const depthNorm = Math.max(0, Math.min(1, (z2 + 1.85) / 3.7));
+
+        const lightFactor = 0.22 + 0.50 * keyDiff + 0.18 * fillDiff + 0.42 * specular + 0.24 * rim;
+        const combined = Math.min(1, 0.62 * lightFactor + 0.38 * depthNorm);
+
+        let rampIdx = 3 + Math.floor(combined * (ASCII_RAMP.length - 4));
+        // Material palette bucket:
+        // 0 = warm graphite highlight, 1 = deep charcoal carbon, 2 = pure obsidian shadow, 3 = terracotta accent (motors/hubs),
+        // 4 = cyan optical lens glint, 5 = translucent prop motion blur, 6 = port red strobe, 7 = stbd green strobe
+        let styleBucket = combined > 0.58 ? 2 : combined > 0.36 ? 1 : 0;
+
+        if (kind === 'prop_blur') {
+          rampIdx = Math.min(4, Math.max(1, Math.round(combined * 3.5)));
+          styleBucket = 5;
+        } else if (kind === 'propeller') {
+          rampIdx = Math.min(ASCII_RAMP.length - 2, rampIdx + 1);
+          styleBucket = 2;
+        } else if (kind === 'motor') {
+          rampIdx = Math.min(ASCII_RAMP.length - 1, rampIdx + 1);
+          styleBucket = combined > 0.52 ? 3 : 2;
+        } else if (kind === 'lens') {
+          rampIdx = ASCII_RAMP.length - 2;
+          styleBucket = 4;
+        } else if (kind === 'camera') {
+          rampIdx = Math.min(ASCII_RAMP.length - 1, rampIdx + 1);
+          styleBucket = 2;
+        } else if (kind === 'shroud') {
+          styleBucket = combined > 0.56 ? 2 : 1;
+        } else if (kind === 'nav_port') {
+          rampIdx = ASCII_RAMP.length - 2;
+          styleBucket = 6;
+        } else if (kind === 'nav_stbd') {
+          rampIdx = ASCII_RAMP.length - 2;
+          styleBucket = 7;
+        }
+
+        if (globalProgress < 0.65) {
+          const frag = Math.floor((0.65 - globalProgress) * 4);
+          rampIdx = Math.max(1, rampIdx - frag);
+        }
+
+        charIdxBuf[idx] = Math.max(1, Math.min(ASCII_RAMP.length - 1, rampIdx));
+        styleIdxBuf[idx] = styleBucket;
+      };
+
+      const basePoints = baseModelRef.current;
       if (globalProgress >= 1.0) {
         for (let i = 0; i < basePoints.length; i++) {
-          computedBasePoints[i] = basePoints[i]!;
+          const pt = basePoints[i]!;
+          projectPoint(pt.x, pt.y, pt.z, pt.nx, pt.ny, pt.nz, pt.kind);
         }
       } else {
         for (let i = 0; i < basePoints.length; i++) {
@@ -771,213 +889,147 @@ export function DroneAsciiSimulation({
           } else if (globalProgress > pt.startProgress) {
             localT = (globalProgress - pt.startProgress) / (pt.endProgress - pt.startProgress);
           }
-          const ease = cubicEaseOut(localT);
-          const inv = 1.0 - ease;
-
-          computedBasePoints[i] = {
-            x: pt.x + pt.scatterX * inv,
-            y: pt.y + pt.scatterY * inv,
-            z: pt.z + pt.scatterZ * inv,
-            nx: pt.nx,
-            ny: pt.ny,
-            nz: pt.nz,
-            kind: pt.kind,
-          };
+          const inv = 1.0 - cubicEaseOut(localT);
+          projectPoint(
+            pt.x + pt.scatterX * inv,
+            pt.y + pt.scatterY * inv,
+            pt.z + pt.scatterZ * inv,
+            pt.nx,
+            pt.ny,
+            pt.nz,
+            pt.kind,
+          );
         }
       }
 
-      const allPoints = [...computedBasePoints, ...dynamicProps];
+      // Dynamic High-RPM Tri-Blade Propellers + Swept Translucent Motion-Blur Wake Arcs
+      const propRadius = 0.52;
+      const propEase = cubicEaseOut(Math.min(1.0, Math.max(0, (globalProgress - 0.45) / 0.55)));
+      if (propEase > 0.02) {
+        armAngles.forEach((angle, idx) => {
+          const mx = armLength * Math.cos(angle);
+          const mz = armLength * Math.sin(angle);
+          const my = 0.145;
+          const dir = idx % 2 === 0 ? 1 : -1;
+          const currentPropAngle = propAngleRef.current * dir;
+          const curR = propRadius * propEase;
 
-      // Sized prominently in hero without cutting edges (safe margin at all 3D rotation angles)
-      const cols = isTinyMobile ? 58 : isMobile ? 66 : 156;
-      const rows = isTinyMobile ? 38 : isMobile ? 42 : 58;
-      const scaleX = isTinyMobile ? 27 : isMobile ? 36 : 92;
-      const scaleY = isTinyMobile ? 13.5 : isMobile ? 18 : 44;
-      const buffer: string[] = new Array(cols * rows).fill(' ');
-      const zBuffer: number[] = new Array(cols * rows).fill(-Infinity);
-
-      const escortPitchBias = escortPhase * 0.10;
-      const basePitch = anglesRef.current.pitch + dynamicPitchRef.current + escortPitchBias;
-      const effectivePitch = Math.max(0.15, Math.min(1.25, basePitch));
-      const effectiveYaw = anglesRef.current.yaw + dynamicBankRef.current * 0.45;
-      const cosY = Math.cos(effectiveYaw);
-      const sinY = Math.sin(effectiveYaw);
-      const cosP = Math.cos(effectivePitch);
-      const sinP = Math.sin(effectivePitch);
-
-      // Camera projection parameters scaled for wide full-screen presence
-      const distance = 3.0;
-
-      // 1. Calculate projected coordinates of the 4 rotor hubs for leader lines
-      const projectedRotors: Array<{ screenX: number; screenY: number }> = [];
-      for (const angle of armAngles) {
-        const mx = armLength * Math.cos(angle);
-        const my = 0.10;
-        const mz = armLength * Math.sin(angle);
-
-        const x1 = mx * cosY - mz * sinY;
-        const z1 = mx * sinY + mz * cosY;
-
-        const y2 = my * cosP - z1 * sinP;
-        const z2 = my * sinP + z1 * cosP;
-
-        const zFinal = z2 + distance;
-        const invZ = 1 / Math.max(0.1, zFinal);
-        const screenX = cols / 2 + x1 * invZ * scaleX;
-        const screenY = rows / 2 - y2 * invZ * scaleY;
-
-        projectedRotors.push({ screenX, screenY });
-      }
-
-      // Mathematical 1-to-1 Minimum Distance Pairing: NEVER crosses and always unique!
-      const { tlPt, trPt, blPt, brPt } = matchRotorsToCorners(projectedRotors, cols, rows);
-
-      const { c1, c2, c3, c4, preLeft, preTop, preWidth, preHeight } = layoutRef.current;
-
-      const originX = preLeft;
-      const originY = preTop;
-
-      const rTL = {
-        x: originX + (tlPt.screenX / cols) * preWidth,
-        y: originY + (tlPt.screenY / rows) * preHeight,
-      };
-      const rBL = {
-        x: originX + (blPt.screenX / cols) * preWidth,
-        y: originY + (blPt.screenY / rows) * preHeight,
-      };
-      const rTR = {
-        x: originX + (trPt.screenX / cols) * preWidth,
-        y: originY + (trPt.screenY / rows) * preHeight,
-      };
-      const rBR = {
-        x: originX + (brPt.screenX / cols) * preWidth,
-        y: originY + (brPt.screenY / rows) * preHeight,
-      };
-
-      // Update SVG HUD Leader Lines & Tactical Reticles (only when HUD is active and visible)
-      if (!isHudHidden) {
-        const reticleAngle = (currentTime * 0.002) % (Math.PI * 2);
-
-        const updateReticleGroup = (
-          pathEl: SVGPathElement | null,
-          reticleEl: SVGGElement | null,
-          cardPos: { x: number; y: number },
-          rotorPt: { x: number; y: number },
-          isRightSide: boolean,
-        ) => {
-          if (!pathEl || !reticleEl) return;
-          const doglegOffset = isRightSide ? -44 : 44;
-          const doglegX = cardPos.x + doglegOffset;
-          pathEl.setAttribute(
-            'd',
-            `M ${cardPos.x} ${cardPos.y} L ${doglegX} ${cardPos.y} L ${rotorPt.x} ${rotorPt.y}`,
-          );
-          reticleEl.setAttribute(
-            'transform',
-            `translate(${rotorPt.x}, ${rotorPt.y}) rotate(${(reticleAngle * 180) / Math.PI})`,
-          );
-        };
-
-        updateReticleGroup(lineTlRef.current, reticleTlRef.current, c1, rTL, false);
-        updateReticleGroup(lineTrRef.current, reticleTrRef.current, c2, rTR, true);
-        updateReticleGroup(lineBlRef.current, reticleBlRef.current, c3, rBL, false);
-        updateReticleGroup(lineBrRef.current, reticleBrRef.current, c4, rBR, true);
-      }
-
-      // 2. Render ASCII 3D Point Cloud with Volumetric Directional Lighting & Blinn-Phong Specular Rim Highlights
-      for (let i = 0; i < allPoints.length; i++) {
-        const pt = allPoints[i]!;
-
-        // Rotate position
-        const x1 = pt.x * cosY - pt.z * sinY;
-        const z1 = pt.x * sinY + pt.z * cosY;
-
-        const y2 = pt.y * cosP - z1 * sinP;
-        const z2 = pt.y * sinP + z1 * cosP;
-
-        const zFinal = z2 + distance;
-        if (zFinal <= 0.1) continue;
-
-        // Perspective projection
-        const invZ = 1 / zFinal;
-        const screenX = Math.floor(cols / 2 + x1 * invZ * scaleX);
-        const screenY = Math.floor(rows / 2 - y2 * invZ * scaleY);
-
-        if (screenX >= 0 && screenX < cols && screenY >= 0 && screenY < rows) {
-          const idx = screenY * cols + screenX;
-
-          if (invZ > zBuffer[idx]!) {
-            zBuffer[idx] = invZ;
-
-            // Rotate surface normal to world camera space
-            const nx = pt.nx ?? 0;
-            const ny = pt.ny ?? 1;
-            const nz = pt.nz ?? 0;
-
-            const nx1 = nx * cosY - nz * sinY;
-            const nz1 = nx * sinY + nz * cosY;
-
-            const ny2 = ny * cosP - nz1 * sinP;
-            const nz2 = ny * sinP + nz1 * cosP;
-            const nx2 = nx1;
-
-            // 1. Lambertian Diffuse Lighting: N · L
-            const diffDot = nx2 * lightDir[0] + ny2 * lightDir[1] + nz2 * lightDir[2];
-            const diffuse = Math.max(0, diffDot);
-
-            // 2. Blinn-Phong Specular Rim Highlight (V = [0, 0, -1] viewing vector into screen)
-            // Halfway vector H = normalize(L + V) where V = (0, 0, -1)
-            const hx = lightDir[0];
-            const hy = lightDir[1];
-            const hz = lightDir[2] - 1.0;
-            const hLen = Math.sqrt(hx * hx + hy * hy + hz * hz);
-            const normHx = hLen > 1e-6 ? hx / hLen : 0;
-            const normHy = hLen > 1e-6 ? hy / hLen : 0;
-            const normHz = hLen > 1e-6 ? hz / hLen : -1;
-
-            const ndotH = nx2 * normHx + ny2 * normHy + nz2 * normHz;
-            const specular = Math.pow(Math.max(0, ndotH), 16); // Sharp carbon-fiber highlight exponent
-
-            // 3. Rim Lighting edge pop (grazing angles where normal is perpendicular to view vector)
-            const rim = Math.pow(1.0 - Math.abs(nz2), 3.0);
-
-            // Depth modulation (closer surfaces have bolder ink presence)
-            const depthNorm = Math.max(0, Math.min(1, (z2 + 1.8) / 3.6));
-
-            // Combined 3D lighting model: Diffuse + Specular + Rim + Depth
-            const ambient = 0.24;
-            const lightFactor = ambient + 0.52 * diffuse + 0.35 * specular + 0.22 * rim;
-            const combinedIntensity = 0.58 * lightFactor + 0.42 * depthNorm;
-
-            const minInk = 3;
-            let rampIdx = minInk + Math.floor(combinedIntensity * (ASCII_RAMP.length - 1 - minInk));
-
-            if (pt.kind === 'propeller') {
-              rampIdx = Math.min(ASCII_RAMP.length - 1, rampIdx + 2);
-            } else if (pt.kind === 'camera') {
-              rampIdx = Math.min(ASCII_RAMP.length - 1, rampIdx + 2);
-            } else if (pt.kind === 'motor') {
-              rampIdx = Math.min(ASCII_RAMP.length - 1, rampIdx + 1);
+          for (let b = 0; b < 3; b++) {
+            const bladeAngle = currentPropAngle + (b * (2 * Math.PI)) / 3;
+            const cosB = Math.cos(bladeAngle);
+            const sinB = Math.sin(bladeAngle);
+            // Crisp leading-edge carbon blade
+            for (let r = 0.06; r <= curR; r += 0.024) {
+              projectPoint(mx + r * cosB, my + (r / propRadius) * 0.015, mz + r * sinB, -sinB * 0.4, 0.9, cosB * 0.4, 'propeller');
             }
-
-            if (globalProgress < 0.65) {
-              const fragmentFactor = Math.floor((0.65 - globalProgress) * 4);
-              rampIdx = Math.max(1, rampIdx - fragmentFactor);
+            // Trailing high-RPM swept motion-blur wake arcs behind each blade!
+            for (let wake = 1; wake <= 3; wake++) {
+              const wa = bladeAngle - dir * wake * 0.24;
+              const cw = Math.cos(wa);
+              const sw = Math.sin(wa);
+              for (let r = 0.14; r <= curR; r += 0.052) {
+                projectPoint(mx + r * cw, my, mz + r * sw, 0, 1, 0, 'prop_blur');
+              }
             }
-
-            const charIndex = Math.max(1, Math.min(ASCII_RAMP.length - 1, rampIdx));
-            buffer[idx] = ASCII_RAMP[charIndex] || '█';
           }
+        });
+      }
+
+      // 3. Draw High-DPI Multi-Tone ASCII onto Canvas2D (Razor-Sharp, Zero React Reconciliation!)
+      if (cvs) {
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        const targetW = Math.round(cssW * dpr);
+        const targetH = Math.round(cssH * dpr);
+        if (cvs.width !== targetW || cvs.height !== targetH) {
+          cvs.width = targetW;
+          cvs.height = targetH;
+          cvs.style.width = `${cssW}px`;
+          cvs.style.height = `${cssH}px`;
+        }
+        const ctx = cvs.getContext('2d');
+        if (ctx) {
+          ctx.save();
+          ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+          ctx.clearRect(0, 0, cssW, cssH);
+
+          // Soft 3D Ground Hover Shadow beneath the drone (gives unmistakable airborne depth over cream rocks!)
+          if (footerEnter < 0.7 && globalProgress > 0.45) {
+            const shAlpha = (1 - footerEnter) * Math.min(1, (globalProgress - 0.45) * 1.8) * 0.14;
+            const shGrad = ctx.createRadialGradient(
+              cssW * 0.5,
+              cssH * 0.76,
+              cssW * 0.04,
+              cssW * 0.5,
+              cssH * 0.76,
+              cssW * 0.34,
+            );
+            shGrad.addColorStop(0, `rgba(30, 26, 20, ${shAlpha.toFixed(3)})`);
+            shGrad.addColorStop(0.55, `rgba(30, 26, 20, ${(shAlpha * 0.42).toFixed(3)})`);
+            shGrad.addColorStop(1, 'rgba(30, 26, 20, 0)');
+            ctx.fillStyle = shGrad;
+            ctx.beginPath();
+            ctx.ellipse(cssW * 0.5, cssH * 0.76, cssW * 0.34, cssH * 0.1, 0, 0, Math.PI * 2);
+            ctx.fill();
+          }
+
+          // Compute live palette (smoothly transitions to luminous tactical orange when escorting into dark footer)
+          const lerpCol = (r0: number, g0: number, b0: number, r1: number, g1: number, b1: number, a = 1) => {
+            const r = Math.round(r0 + footerEnter * (r1 - r0));
+            const g = Math.round(g0 + footerEnter * (g1 - g0));
+            const b = Math.round(b0 + footerEnter * (b1 - b0));
+            return a < 1 ? `rgba(${r},${g},${b},${a.toFixed(2)})` : `rgb(${r},${g},${b})`;
+          };
+
+          const strobePulse = (Math.sin(currentTime * 0.0075) + 1) * 0.5;
+          const paletteStyles = [
+            lerpCol(58, 54, 48, 255, 148, 72, 0.88),      // 0: crisp backlit carbon graphite
+            lerpCol(24, 22, 19, 255, 118, 36, 0.97),      // 1: deep charcoal chassis
+            lerpCol(6, 6, 5, 255, 102, 20, 1.0),          // 2: pure obsidian stealth carbon
+            lerpCol(194, 65, 12, 255, 198, 120, 0.98),    // 3: VAJRA terracotta motor/coil accent
+            lerpCol(8, 145, 178, 56, 189, 248, 1.0),      // 4: luminous EO/IR cyan optical lens glint
+            lerpCol(54, 50, 44, 255, 140, 64, 0.44),      // 5: swept aerodynamic prop blur wake
+            lerpCol(220, 38, 38, 248, 113, 113, 0.45 + strobePulse * 0.55), // 6: port crimson nav strobe
+            lerpCol(21, 128, 61, 52, 211, 153, 0.45 + strobePulse * 0.55),  // 7: starboard olive/green nav strobe
+          ];
+
+          // Batch glyphs by style bucket for ultra-fast GPU-accelerated Canvas2D text fill
+          const fontPx = isTinyMobile ? 6.2 : isMobile ? 6.6 : 7.2;
+          ctx.font = `700 ${fontPx}px "Cascadia Code", Consolas, "SF Mono", Menlo, ui-monospace, monospace`;
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+
+          const bucketRuns: Array<Array<{ ch: string; x: number; y: number }>> = [[], [], [], [], [], [], [], []];
+          for (let r = 0; r < rows; r++) {
+            const py = r * cellH + cellH * 0.5;
+            const rowOff = r * cols;
+            for (let c = 0; c < cols; c++) {
+              const ci = charIdxBuf[rowOff + c]!;
+              if (ci === 0) continue;
+              const sb = styleIdxBuf[rowOff + c]!;
+              bucketRuns[sb]!.push({ ch: ASCII_RAMP[ci]!, x: c * cellW + cellW * 0.5, y: py });
+            }
+          }
+
+          for (let b = 0; b < bucketRuns.length; b++) {
+            const items = bucketRuns[b]!;
+            if (items.length === 0) continue;
+            ctx.fillStyle = paletteStyles[b]!;
+            if (b === 4 || (footerEnter > 0.15 && b <= 3)) {
+              ctx.shadowColor = b === 4 ? 'rgba(6, 182, 212, 0.55)' : `rgba(255, 107, 26, ${(0.55 * footerEnter).toFixed(2)})`;
+              ctx.shadowBlur = b === 4 ? 5 : Math.round(6 * footerEnter);
+            } else {
+              ctx.shadowBlur = 0;
+            }
+            for (let i = 0; i < items.length; i++) {
+              const it = items[i]!;
+              ctx.fillText(it.ch, it.x, it.y);
+            }
+          }
+
+          ctx.restore();
         }
       }
 
-      // Convert buffer into multi-line ASCII string
-      let out = '';
-      for (let r = 0; r < rows; r++) {
-        out += buffer.slice(r * cols, (r + 1) * cols).join('') + '\n';
-      }
-
-      setAsciiText(out);
       animId = requestAnimationFrame(render);
     };
 
@@ -1047,17 +1099,7 @@ export function DroneAsciiSimulation({
           </linearGradient>
         </defs>
 
-        {/* Card Connection Boundary Pins */}
-        {/* Connection Pins removed for ultra-clean minimalist look */}
-
-        {/* Top-Left Leader Line & Rotating Targeting Reticle */}
-        <path
-          ref={lineTlRef}
-          className="hero-leader-line"
-          stroke="url(#lineGradLeft)"
-          strokeWidth="1.6"
-          fill="none"
-        />
+        <path ref={lineTlRef} className="hero-leader-line" stroke="url(#lineGradLeft)" strokeWidth="1.6" fill="none" />
         <g ref={reticleTlRef}>
           <circle r="11" fill="none" stroke="#d35623" strokeWidth="1" strokeDasharray="3 3" />
           <circle r="6" fill="none" stroke="#d35623" strokeWidth="0.8" opacity="0.7" />
@@ -1068,14 +1110,7 @@ export function DroneAsciiSimulation({
           <circle r="2.5" fill="#d35623" />
         </g>
 
-        {/* Top-Right Leader Line & Rotating Targeting Reticle */}
-        <path
-          ref={lineTrRef}
-          className="hero-leader-line"
-          stroke="url(#lineGradRight)"
-          strokeWidth="1.6"
-          fill="none"
-        />
+        <path ref={lineTrRef} className="hero-leader-line" stroke="url(#lineGradRight)" strokeWidth="1.6" fill="none" />
         <g ref={reticleTrRef}>
           <circle r="11" fill="none" stroke="#d35623" strokeWidth="1" strokeDasharray="3 3" />
           <circle r="6" fill="none" stroke="#d35623" strokeWidth="0.8" opacity="0.7" />
@@ -1086,14 +1121,7 @@ export function DroneAsciiSimulation({
           <circle r="2.5" fill="#d35623" />
         </g>
 
-        {/* Bottom-Left Leader Line & Rotating Targeting Reticle */}
-        <path
-          ref={lineBlRef}
-          className="hero-leader-line"
-          stroke="url(#lineGradLeft)"
-          strokeWidth="1.6"
-          fill="none"
-        />
+        <path ref={lineBlRef} className="hero-leader-line" stroke="url(#lineGradLeft)" strokeWidth="1.6" fill="none" />
         <g ref={reticleBlRef}>
           <circle r="11" fill="none" stroke="#d35623" strokeWidth="1" strokeDasharray="3 3" />
           <circle r="6" fill="none" stroke="#d35623" strokeWidth="0.8" opacity="0.7" />
@@ -1104,14 +1132,7 @@ export function DroneAsciiSimulation({
           <circle r="2.5" fill="#d35623" />
         </g>
 
-        {/* Bottom-Right Leader Line & Rotating Targeting Reticle */}
-        <path
-          ref={lineBrRef}
-          className="hero-leader-line"
-          stroke="url(#lineGradRight)"
-          strokeWidth="1.6"
-          fill="none"
-        />
+        <path ref={lineBrRef} className="hero-leader-line" stroke="url(#lineGradRight)" strokeWidth="1.6" fill="none" />
         <g ref={reticleBrRef}>
           <circle r="11" fill="none" stroke="#d35623" strokeWidth="1" strokeDasharray="3 3" />
           <circle r="6" fill="none" stroke="#d35623" strokeWidth="0.8" opacity="0.7" />
@@ -1123,7 +1144,7 @@ export function DroneAsciiSimulation({
         </g>
       </svg>
 
-      {/* Feature 1: Top-Left (Radar Tracking) — Anchored to outer top-left screen quadrant */}
+      {/* Feature 1: Top-Left (Radar Tracking) */}
       <div
         ref={card1Ref}
         className="hero-feature-card anim-curved-slide-left anim-delay-3"
@@ -1143,15 +1164,7 @@ export function DroneAsciiSimulation({
         }}
       >
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '4px' }}>
-          <span
-            style={{
-              fontFamily: 'monospace',
-              fontSize: '10.5px',
-              fontWeight: 800,
-              letterSpacing: '0.12em',
-              color: '#d35623',
-            }}
-          >
+          <span style={{ fontFamily: 'monospace', fontSize: '10.5px', fontWeight: 800, letterSpacing: '0.12em', color: '#d35623' }}>
             01 // RADAR TRACKING
           </span>
         </div>
@@ -1159,7 +1172,7 @@ export function DroneAsciiSimulation({
           Pulse-Doppler Telemetry
         </div>
         <div style={{ fontSize: '11.5px', color: '#58544e', lineHeight: 1.45, marginBottom: '8px' }}>
-          20Hz scan kinematics, micro-RCS signature classification & velocity vectors.
+          20Hz scan kinematics, micro-RCS signature classification &amp; velocity vectors.
         </div>
         <div
           style={{
@@ -1178,7 +1191,7 @@ export function DroneAsciiSimulation({
         </div>
       </div>
 
-      {/* Feature 2: Top-Right (Layered Defense) — Anchored to outer top-right screen quadrant */}
+      {/* Feature 2: Top-Right (Layered Defense) */}
       <div
         ref={card2Ref}
         className="hero-feature-card anim-curved-slide-right anim-delay-4"
@@ -1198,15 +1211,7 @@ export function DroneAsciiSimulation({
         }}
       >
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '4px' }}>
-          <span
-            style={{
-              fontFamily: 'monospace',
-              fontSize: '10.5px',
-              fontWeight: 800,
-              letterSpacing: '0.12em',
-              color: '#d35623',
-            }}
-          >
+          <span style={{ fontFamily: 'monospace', fontSize: '10.5px', fontWeight: 800, letterSpacing: '0.12em', color: '#d35623' }}>
             02 // LAYERED DEFENSE
           </span>
         </div>
@@ -1233,7 +1238,7 @@ export function DroneAsciiSimulation({
         </div>
       </div>
 
-      {/* Feature 3: Bottom-Left (Zero Leakage) — Anchored to outer bottom-left screen quadrant */}
+      {/* Feature 3: Bottom-Left (Zero Leakage) */}
       <div
         ref={card3Ref}
         className="hero-feature-card anim-curved-slide-left anim-delay-5"
@@ -1253,15 +1258,7 @@ export function DroneAsciiSimulation({
         }}
       >
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '4px' }}>
-          <span
-            style={{
-              fontFamily: 'monospace',
-              fontSize: '10.5px',
-              fontWeight: 800,
-              letterSpacing: '0.12em',
-              color: '#d35623',
-            }}
-          >
+          <span style={{ fontFamily: 'monospace', fontSize: '10.5px', fontWeight: 800, letterSpacing: '0.12em', color: '#d35623' }}>
             03 // ZERO LEAKAGE
           </span>
         </div>
@@ -1288,7 +1285,7 @@ export function DroneAsciiSimulation({
         </div>
       </div>
 
-      {/* Feature 4: Bottom-Right (Deterministic Core) — Anchored to outer bottom-right screen quadrant */}
+      {/* Feature 4: Bottom-Right (Deterministic Core) */}
       <div
         ref={card4Ref}
         className="hero-feature-card anim-curved-slide-right anim-delay-6"
@@ -1308,15 +1305,7 @@ export function DroneAsciiSimulation({
         }}
       >
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '4px' }}>
-          <span
-            style={{
-              fontFamily: 'monospace',
-              fontSize: '10.5px',
-              fontWeight: 800,
-              letterSpacing: '0.12em',
-              color: '#d35623',
-            }}
-          >
+          <span style={{ fontFamily: 'monospace', fontSize: '10.5px', fontWeight: 800, letterSpacing: '0.12em', color: '#d35623' }}>
             04 // DETERMINISTIC CORE
           </span>
         </div>
@@ -1343,29 +1332,17 @@ export function DroneAsciiSimulation({
         </div>
       </div>
 
-      {/* ASCII Output Display — Pixel-aligned Monospace Canvas */}
-      <pre
-        ref={preRef}
+      {/* High-DPI Multi-Tone 3D ASCII Drone Canvas */}
+      <canvas
+        ref={canvasRef}
         className="drone-ascii-pre"
+        aria-label="Interactive 3D VAJRA tactical drone ASCII model"
         style={{
-          display: 'inline-block',
-          width: 'fit-content',
+          display: 'block',
           margin: '0 auto',
-          padding: 0,
-          fontFamily: 'Consolas, "Cascadia Code", "SF Mono", Menlo, ui-monospace, monospace',
-          fontSize: `${fontSize}px`,
-          fontWeight: 800,
-          lineHeight: `${fontSize}px`,
-          letterSpacing: '0.4px',
-          color: activeColor,
-          textShadow: '0 0 1px rgba(0, 0, 0, 0.35)',
-          whiteSpace: 'pre',
           pointerEvents: 'none',
-          textAlign: 'center',
         }}
-      >
-        {asciiText}
-      </pre>
+      />
     </div>
   );
 }
