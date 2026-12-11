@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import { AdaptiveSession, deriveSkillStates, generateScenario, recommendNext, Tier } from '../../sim/index.js';
 import { createLocalId, ensureGuestProfile, listSessions, listTrainees, listUnits, saveTrainee, saveUnit, TraineeRecord, UnitRecord } from '../storage/db.js';
 import { DroneHeroSection } from '../components/DroneHeroSection.js';
@@ -285,6 +286,261 @@ export function MissionSetup({ onStart }: MissionSetupProps): React.JSX.Element 
         }
       : SCENARIO_OPTIONS.find((s) => s.id === selectedScenario) || SCENARIO_OPTIONS[0]!;
 
+  const briefingModal = (
+    <div
+      className={`briefing-modal-overlay ${isModalOpen ? 'is-open' : ''}`}
+      data-lenis-prevent=""
+      style={{
+        display: isModalOpen ? 'flex' : 'none',
+      }}
+      onClick={(e) => {
+        if (e.target === e.currentTarget) setIsModalOpen(false);
+      }}
+    >
+      <div id="scenario-selection-card" style={styles.cardModal} className="briefing-modal-card" data-lenis-prevent="">
+        <div style={styles.modalHeaderRow}>
+          <div style={{ display: 'inline-flex', alignItems: 'center', gap: '8px' }}>
+            <img src="/vajra-emblem.png" alt="VAJRA" style={{ width: '18px', height: '20px', opacity: 0.85 }} />
+            <div style={styles.missionTag}>VAJRA // MISSION BRIEFING</div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setIsModalOpen(false)}
+            className="modal-close-button"
+            aria-label="Close Briefing"
+            title="Close (Esc)"
+          >
+            ✕
+          </button>
+        </div>
+
+        <div style={styles.header}>
+          <h2 style={styles.title}>
+            <TextRoll center stagger={0.025}>{activeScenario.title}</TextRoll>
+          </h2>
+          <p style={styles.subtitle}>
+            Autonomous Asset Defense • Radar Surveillance & Threat Interception
+          </p>
+        </div>
+
+        {/* Scenario Selection Cards */}
+        <div style={styles.scenarioList} className="briefing-scenario-list">
+          {SCENARIO_OPTIONS.map((sc) => {
+            const isSelected = sc.id === selectedScenario;
+            return (
+              <div
+                key={sc.id}
+                id={`scenario-card-${sc.id}`}
+                className={`briefing-scenario-card${isSelected ? ' is-selected' : ''}`}
+                onClick={() => setSelectedScenario(sc.id)}
+                style={{
+                  ...styles.scenarioCard,
+                  borderColor: isSelected ? '#181716' : 'rgba(45, 40, 35, 0.18)',
+                  backgroundColor: isSelected ? '#f2ece0' : '#ded8cd',
+                  boxShadow: isSelected ? '0 3px 12px rgba(0, 0, 0, 0.08)' : 'none',
+                }}
+              >
+                <div style={styles.scenarioCardHeader}>
+                  <input
+                    type="radio"
+                    name="scenarioPicker"
+                    checked={isSelected}
+                    onChange={() => setSelectedScenario(sc.id)}
+                    style={{ cursor: 'pointer', accentColor: '#181716' }}
+                  />
+                  <span style={styles.scenarioCardTitle}>
+                    {sc.title}
+                  </span>
+                </div>
+                <div style={styles.scenarioCardSubtitle}>{sc.subtitle}</div>
+                <div style={styles.chipsRow}>
+                  {sc.chips.map((chip, idx) => (
+                    <span key={idx} style={styles.chipTag}>
+                      {chip}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            );
+          })}
+
+          {/* Procedural Card below the scripted 3 */}
+          <div
+            key="procedural"
+            id="card-procedural"
+            className={`briefing-scenario-card${selectedScenario === 'procedural' ? ' is-selected' : ''}`}
+            onClick={() => setSelectedScenario('procedural')}
+            style={{
+              ...styles.scenarioCard,
+              borderColor: selectedScenario === 'procedural' ? '#181716' : 'rgba(45, 40, 35, 0.18)',
+              backgroundColor: selectedScenario === 'procedural' ? '#f2ece0' : '#ded8cd',
+              boxShadow: selectedScenario === 'procedural' ? '0 3px 12px rgba(0, 0, 0, 0.08)' : 'none',
+            }}
+          >
+            <div style={styles.scenarioCardHeader}>
+              <input
+                type="radio"
+                id="radio-procedural"
+                name="scenarioPicker"
+                checked={selectedScenario === 'procedural'}
+                onChange={() => setSelectedScenario('procedural')}
+                style={{ cursor: 'pointer', accentColor: '#181716' }}
+              />
+              <span style={styles.scenarioCardTitle}>
+                Procedural Swarm
+              </span>
+            </div>
+            <div style={styles.scenarioCardSubtitle}>Dynamic Multi-Tier Procedural Adversary</div>
+
+            <div
+              style={{
+                marginTop: '6px',
+                display: 'flex',
+                alignItems: 'center',
+                gap: '8px',
+              }}
+              onClick={(e) => e.stopPropagation()}
+            >
+              <label
+                htmlFor="tierSelect"
+                style={{
+                  fontSize: '11px',
+                  fontWeight: 700,
+                  color: '#181716',
+                  fontFamily: 'monospace',
+                }}
+              >
+                TIER:
+              </label>
+              <select
+                id="tierSelect"
+                value={proceduralTier}
+                onChange={(e) => setProceduralTier(e.target.value as Tier)}
+                style={styles.tierSelect}
+              >
+                <option value="recruit">Recruit</option>
+                <option value="operator">Operator</option>
+                <option value="veteran">Veteran</option>
+                <option value="elite">Elite</option>
+              </select>
+            </div>
+
+            <div style={styles.chipsRow}>
+              {(selectedScenario === 'procedural' && procPreview?.chips
+                ? procPreview.chips
+                : ['DYNAMIC', '4 TIERS', 'SWARMS']
+              ).map((chip, idx) => (
+                <span key={idx} style={styles.chipTag}>
+                  {chip}
+                </span>
+              ))}
+            </div>
+          </div>
+        </div>
+
+        <div className="briefing-box" style={styles.briefingBox}>
+          <h3 style={styles.briefingHeading}>SITUATION REPORT</h3>
+          <p style={styles.briefingText}>{activeScenario.description}</p>
+          {selectedScenario === 'procedural' && procPreview?.swarmSizeLine && (
+            <div
+              style={{
+                marginBottom: '10px',
+                fontSize: '12px',
+                fontWeight: 700,
+                color: '#181716',
+                fontFamily: 'monospace',
+              }}
+            >
+              {procPreview.swarmSizeLine}
+            </div>
+          )}
+          <ul style={styles.briefingList}>
+            <li>
+              <strong>Detect & Acknowledge:</strong> Swiftly acknowledge incoming radar tracks
+              (<code>[A]</code> / <code>[Shift+A]</code> under 3.0s latency for full marks).
+            </li>
+            <li>
+              <strong>Sensor-Deduce & Classify:</strong> Cross-read closing rate, altitude, RCS, RF strobe, and EO/FLIR zoom (<code>1X/2.5X/5X</code>) to distinguish hostile FPVs (<code>[3]</code>), Fiber FPVs (<code>[6]</code>), and Recon UAVs (<code>[4]</code>) from Fake Decoys (<code>[7]</code>), Civilian Quads (<code>[2]</code>), Birds (<code>[1]</code>), and Clutter (<code>[5]</code>).
+            </li>
+            <li>
+              <strong>Decide & Engage:</strong> Neutralize RF-controlled threats with Jammer
+              (&le;1.5km, &gt;800m) and wire-guided / terminal-locked (&lt;800m) threats with Kinetic Gun (&le;1.0km). Issue <code>Hold Fire [H]</code> on civilian, decoy, biological, and clutter tracks.
+            </li>
+          </ul>
+        </div>
+
+        <section className="training-profile-panel" aria-label="Trainee and unit selection">
+          <div className="training-panel-heading"><div><span>TRAINING RECORD</span><h3>Who is taking this session?</h3></div><small>Stored locally</small></div>
+          <div className="training-profile-grid">
+            <label>TRAINEE
+              <select value={selectedTraineeId} onChange={(event) => {
+                const traineeId = event.target.value;
+                setSelectedTraineeId(traineeId);
+                const trainee = trainees.find((item) => item.id === traineeId);
+                if (trainee) setSelectedUnitId(trainee.unitId);
+              }}>
+                {trainees.map((trainee) => <option key={trainee.id} value={trainee.id}>{trainee.callsign}{trainee.callsign === 'Guest' ? ' · Guest' : ''}</option>)}
+              </select>
+            </label>
+            <label>UNIT
+              <select value={selectedUnitId} onChange={(event) => handleUnitSelect(event.target.value)}>
+                {units.map((unit) => <option key={unit.id} value={unit.id}>{unit.name}</option>)}
+              </select>
+            </label>
+          </div>
+          <div className="training-create-row">
+            <input aria-label="New trainee callsign" value={newCallsign} onChange={(event) => setNewCallsign(event.target.value)} placeholder="New callsign" maxLength={40} />
+            <button type="button" onClick={() => void createTrainee()} disabled={!newCallsign.trim() || !selectedUnitId}>ADD TRAINEE</button>
+            <input aria-label="New unit name" value={newUnitName} onChange={(event) => setNewUnitName(event.target.value)} placeholder="New unit name" maxLength={60} />
+            <button type="button" onClick={() => void createUnit()} disabled={!newUnitName.trim()}>ADD UNIT</button>
+          </div>
+          {profileMessage && <p className="training-inline-status" aria-live="polite">{profileMessage}</p>}
+        </section>
+
+        <section className="recommended-next-card" aria-label="Recommended next training mission">
+          <div className="training-panel-heading"><div><span>ADAPTIVE SELECTION</span><h3>Recommended next</h3></div><strong>{recommendation.tier.toUpperCase()} / {recommendation.focus.toUpperCase()}</strong></div>
+          <ul>{recommendation.rationale.map((line, index) => <li key={index}>{line}</li>)}</ul>
+          <button type="button" onClick={startRecommended}>START RECOMMENDED SESSION ↗</button>
+        </section>
+
+        <form onSubmit={handleStart} style={styles.form}>
+          <div style={styles.inputGroup}>
+            <label htmlFor="missionSeed" style={styles.label}>
+              SIMULATION SEED
+            </label>
+            <div style={styles.inputRow} className="briefing-seed-row">
+              <input
+                id="missionSeed"
+                type="text"
+                value={seedInput}
+                onChange={(e) => {
+                  seedManuallyEditedRef.current = true;
+                  setSeedInput(e.target.value);
+                }}
+                style={styles.input}
+                placeholder="Enter seed (e.g. s1, 42, delta-9)"
+              />
+              <button
+                type="button"
+                onClick={handleRandomize}
+                style={styles.buttonRandom}
+              >
+                <TextRoll stagger={0.02}>Randomize</TextRoll>
+              </button>
+            </div>
+            <span style={styles.hint}>
+              Auto-randomized every mission for fresh 360° drone spawns &amp; flight paths. Reuse any seed for 100% bit-exact replay.
+            </span>
+          </div>
+
+          <button type="submit" id="btn-start-mission" style={styles.buttonStart}>
+            <TextRoll center duration={0.32} stagger={0.025}>START MISSION</TextRoll>
+          </button>
+        </form>
+      </div>
+    </div>
+  );
+
   return (
     <div ref={scrollRootRef} style={styles.container} data-scroll-root="" tabIndex={0}>
       {/* 0. Fixed Warm-Cream 21st.dev "rocks" ASCII Background Layer */}
@@ -323,260 +579,10 @@ export function MissionSetup({ onStart }: MissionSetupProps): React.JSX.Element 
 
       {/* 3. Scroll story: What is VAJRA? */}
       <VajraAboutSection />
-
-      {/* Tactical Mission Briefing Modal Overlay (Triggered from Navbar or Hero) */}
-      <div
-        className={`briefing-modal-overlay ${isModalOpen ? 'is-open' : ''}`} data-lenis-prevent=""
-        style={{
-          display: isModalOpen ? 'flex' : 'none',
-        }}
-        onClick={(e) => {
-          if (e.target === e.currentTarget) setIsModalOpen(false);
-        }}
-      >
-        <div id="scenario-selection-card" style={styles.cardModal} className="briefing-modal-card" data-lenis-prevent="">
-          <div style={styles.modalHeaderRow}>
-            <div style={{ display: 'inline-flex', alignItems: 'center', gap: '8px' }}>
-              <img src="/vajra-emblem.png" alt="VAJRA" style={{ width: '18px', height: '20px', opacity: 0.85 }} />
-              <div style={styles.missionTag}>VAJRA // MISSION BRIEFING</div>
-            </div>
-            <button
-              type="button"
-              onClick={() => setIsModalOpen(false)}
-              className="modal-close-button"
-              aria-label="Close Briefing"
-              title="Close (Esc)"
-            >
-              ✕
-            </button>
-          </div>
-
-          <div style={styles.header}>
-            <h2 style={styles.title}>
-              <TextRoll center stagger={0.025}>{activeScenario.title}</TextRoll>
-            </h2>
-            <p style={styles.subtitle}>
-              Autonomous Asset Defense • Radar Surveillance & Threat Interception
-            </p>
-          </div>
-
-          {/* Scenario Selection Cards */}
-          <div style={styles.scenarioList} className="briefing-scenario-list">
-            {SCENARIO_OPTIONS.map((sc) => {
-              const isSelected = sc.id === selectedScenario;
-              return (
-                <div
-                  key={sc.id}
-                  id={`scenario-card-${sc.id}`}
-                  className={`briefing-scenario-card${isSelected ? ' is-selected' : ''}`}
-                  onClick={() => setSelectedScenario(sc.id)}
-                  style={{
-                    ...styles.scenarioCard,
-                    borderColor: isSelected ? '#181716' : 'rgba(45, 40, 35, 0.18)',
-                    backgroundColor: isSelected ? '#f2ece0' : '#ded8cd',
-                    boxShadow: isSelected ? '0 3px 12px rgba(0, 0, 0, 0.08)' : 'none',
-                  }}
-                >
-                  <div style={styles.scenarioCardHeader}>
-                    <input
-                      type="radio"
-                      name="scenarioPicker"
-                      checked={isSelected}
-                      onChange={() => setSelectedScenario(sc.id)}
-                      style={{ cursor: 'pointer', accentColor: '#181716' }}
-                    />
-                    <span style={styles.scenarioCardTitle}>
-                      {sc.title}
-                    </span>
-                  </div>
-                  <div style={styles.scenarioCardSubtitle}>{sc.subtitle}</div>
-                  <div style={styles.chipsRow}>
-                    {sc.chips.map((chip, idx) => (
-                      <span key={idx} style={styles.chipTag}>
-                        {chip}
-                      </span>
-                    ))}
-                  </div>
-                </div>
-              );
-            })}
-
-            {/* Procedural Card below the scripted 3 */}
-            <div
-              key="procedural"
-              id="card-procedural"
-              className={`briefing-scenario-card${selectedScenario === 'procedural' ? ' is-selected' : ''}`}
-              onClick={() => setSelectedScenario('procedural')}
-              style={{
-                ...styles.scenarioCard,
-                borderColor: selectedScenario === 'procedural' ? '#181716' : 'rgba(45, 40, 35, 0.18)',
-                backgroundColor: selectedScenario === 'procedural' ? '#f2ece0' : '#ded8cd',
-                boxShadow: selectedScenario === 'procedural' ? '0 3px 12px rgba(0, 0, 0, 0.08)' : 'none',
-              }}
-            >
-              <div style={styles.scenarioCardHeader}>
-                <input
-                  type="radio"
-                  id="radio-procedural"
-                  name="scenarioPicker"
-                  checked={selectedScenario === 'procedural'}
-                  onChange={() => setSelectedScenario('procedural')}
-                  style={{ cursor: 'pointer', accentColor: '#181716' }}
-                />
-                <span style={styles.scenarioCardTitle}>
-                  Procedural Swarm
-                </span>
-              </div>
-              <div style={styles.scenarioCardSubtitle}>Dynamic Multi-Tier Procedural Adversary</div>
-
-              <div
-                style={{
-                  marginTop: '6px',
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '8px',
-                }}
-                onClick={(e) => e.stopPropagation()}
-              >
-                <label
-                  htmlFor="tierSelect"
-                  style={{
-                    fontSize: '11px',
-                    fontWeight: 700,
-                    color: '#181716',
-                    fontFamily: 'monospace',
-                  }}
-                >
-                  TIER:
-                </label>
-                <select
-                  id="tierSelect"
-                  value={proceduralTier}
-                  onChange={(e) => setProceduralTier(e.target.value as Tier)}
-                  style={styles.tierSelect}
-                >
-                  <option value="recruit">Recruit</option>
-                  <option value="operator">Operator</option>
-                  <option value="veteran">Veteran</option>
-                  <option value="elite">Elite</option>
-                </select>
-              </div>
-
-              <div style={styles.chipsRow}>
-                {(selectedScenario === 'procedural' && procPreview?.chips
-                  ? procPreview.chips
-                  : ['DYNAMIC', '4 TIERS', 'SWARMS']
-                ).map((chip, idx) => (
-                  <span key={idx} style={styles.chipTag}>
-                    {chip}
-                  </span>
-                ))}
-              </div>
-            </div>
-          </div>
-
-          <div className="briefing-box" style={styles.briefingBox}>
-            <h3 style={styles.briefingHeading}>SITUATION REPORT</h3>
-            <p style={styles.briefingText}>{activeScenario.description}</p>
-            {selectedScenario === 'procedural' && procPreview?.swarmSizeLine && (
-              <div
-                style={{
-                  marginBottom: '10px',
-                  fontSize: '12px',
-                  fontWeight: 700,
-                  color: '#181716',
-                  fontFamily: 'monospace',
-                }}
-              >
-                {procPreview.swarmSizeLine}
-              </div>
-            )}
-            <ul style={styles.briefingList}>
-              <li>
-                <strong>Detect & Acknowledge:</strong> Swiftly acknowledge incoming radar tracks
-                (<code>[A]</code> / <code>[Shift+A]</code> under 3.0s latency for full marks).
-              </li>
-              <li>
-                <strong>Sensor-Deduce & Classify:</strong> Cross-read closing rate, altitude, RCS, RF strobe, and EO/FLIR zoom (<code>1X/2.5X/5X</code>) to distinguish hostile FPVs (<code>[3]</code>), Fiber FPVs (<code>[6]</code>), and Recon UAVs (<code>[4]</code>) from Fake Decoys (<code>[7]</code>), Civilian Quads (<code>[2]</code>), Birds (<code>[1]</code>), and Clutter (<code>[5]</code>).
-              </li>
-              <li>
-                <strong>Decide & Engage:</strong> Neutralize RF-controlled threats with Jammer
-                (&le;1.5km, &gt;800m) and wire-guided / terminal-locked (&lt;800m) threats with Kinetic Gun (&le;1.0km). Issue <code>Hold Fire [H]</code> on civilian, decoy, biological, and clutter tracks.
-              </li>
-            </ul>
-          </div>
-
-          <section className="training-profile-panel" aria-label="Trainee and unit selection">
-            <div className="training-panel-heading"><div><span>TRAINING RECORD</span><h3>Who is taking this session?</h3></div><small>Stored locally</small></div>
-            <div className="training-profile-grid">
-              <label>TRAINEE
-                <select value={selectedTraineeId} onChange={(event) => {
-                  const traineeId = event.target.value;
-                  setSelectedTraineeId(traineeId);
-                  const trainee = trainees.find((item) => item.id === traineeId);
-                  if (trainee) setSelectedUnitId(trainee.unitId);
-                }}>
-                  {trainees.map((trainee) => <option key={trainee.id} value={trainee.id}>{trainee.callsign}{trainee.callsign === 'Guest' ? ' · Guest' : ''}</option>)}
-                </select>
-              </label>
-              <label>UNIT
-                <select value={selectedUnitId} onChange={(event) => handleUnitSelect(event.target.value)}>
-                  {units.map((unit) => <option key={unit.id} value={unit.id}>{unit.name}</option>)}
-                </select>
-              </label>
-            </div>
-            <div className="training-create-row">
-              <input aria-label="New trainee callsign" value={newCallsign} onChange={(event) => setNewCallsign(event.target.value)} placeholder="New callsign" maxLength={40} />
-              <button type="button" onClick={() => void createTrainee()} disabled={!newCallsign.trim() || !selectedUnitId}>ADD TRAINEE</button>
-              <input aria-label="New unit name" value={newUnitName} onChange={(event) => setNewUnitName(event.target.value)} placeholder="New unit name" maxLength={60} />
-              <button type="button" onClick={() => void createUnit()} disabled={!newUnitName.trim()}>ADD UNIT</button>
-            </div>
-            {profileMessage && <p className="training-inline-status" aria-live="polite">{profileMessage}</p>}
-          </section>
-
-          <section className="recommended-next-card" aria-label="Recommended next training mission">
-            <div className="training-panel-heading"><div><span>ADAPTIVE SELECTION</span><h3>Recommended next</h3></div><strong>{recommendation.tier.toUpperCase()} / {recommendation.focus.toUpperCase()}</strong></div>
-            <ul>{recommendation.rationale.map((line, index) => <li key={index}>{line}</li>)}</ul>
-            <button type="button" onClick={startRecommended}>START RECOMMENDED SESSION ↗</button>
-          </section>
-
-          <form onSubmit={handleStart} style={styles.form}>
-            <div style={styles.inputGroup}>
-              <label htmlFor="missionSeed" style={styles.label}>
-                SIMULATION SEED
-              </label>
-              <div style={styles.inputRow} className="briefing-seed-row">
-                <input
-                  id="missionSeed"
-                  type="text"
-                  value={seedInput}
-                  onChange={(e) => {
-                    seedManuallyEditedRef.current = true;
-                    setSeedInput(e.target.value);
-                  }}
-                  style={styles.input}
-                  placeholder="Enter seed (e.g. s1, 42, delta-9)"
-                />
-                <button
-                  type="button"
-                  onClick={handleRandomize}
-                  style={styles.buttonRandom}
-                >
-                  <TextRoll stagger={0.02}>Randomize</TextRoll>
-                </button>
-              </div>
-              <span style={styles.hint}>
-                Auto-randomized every mission for fresh 360° drone spawns &amp; flight paths. Reuse any seed for 100% bit-exact replay.
-              </span>
-            </div>
-
-            <button type="submit" id="btn-start-mission" style={styles.buttonStart}>
-              <TextRoll center duration={0.32} stagger={0.025}>START MISSION</TextRoll>
-            </button>
-          </form>
-        </div>
       </div>
-      </div>
+
+      {/* Tactical Mission Briefing Modal Overlay rendered in document.body to stay above TopBar */}
+      {typeof document !== 'undefined' ? createPortal(briefingModal, document.body) : briefingModal}
     </div>
   );
 }
