@@ -2,9 +2,11 @@ import React, { useEffect, useState } from 'react';
 import { TimeOfDay, TraineeEoView, TraineeTrack } from '../../sim/index.js';
 import { FlirOpticsCanvas, FlirPalette, ZoomLevel } from './FlirOpticsCanvas.js';
 import { MicroDopplerStrip } from './MicroDopplerStrip.js';
+import { SigintFeedCanvas } from './SigintFeedCanvas.js';
 import './tactical-console.css';
 
 export type { FlirPalette, ZoomLevel };
+export type SensorChannelMode = FlirPalette | 'sigint';
 
 export interface EoPanelProps {
   eo: TraineeEoView;
@@ -19,12 +21,13 @@ export interface EoPanelProps {
   onToggleChannel: () => void;
 }
 
-const SENSOR_MODES: Array<{ id: FlirPalette; label: string; title: string }> = [
+const SENSOR_MODES: Array<{ id: SensorChannelMode; label: string; title: string }> = [
   { id: 'tv', label: 'TV', title: 'Electro-Optical Daylight TV' },
   { id: 'whot', label: 'WHOT', title: 'LWIR White-Hot Thermal' },
   { id: 'bhot', label: 'BHOT', title: 'LWIR Black-Hot Thermal' },
   { id: 'iron', label: 'IRON', title: 'Radiometric Ironbow Thermal LUT' },
   { id: 'nvg', label: 'NVG', title: 'Gen-3 P43 Phosphor Night Vision' },
+  { id: 'sigint', label: 'SIGINT', title: '5.8 GHz / 1.3 GHz Enemy FPV Video Downlink Interceptor' },
 ];
 
 const ZOOM_STEPS: Array<{ val: ZoomLevel; fov: string; fovDeg: string; label: string }> = [
@@ -144,7 +147,7 @@ export function EoPanel({
   onRelease,
   onToggleChannel,
 }: EoPanelProps): React.JSX.Element {
-  const [selectedPalette, setSelectedPalette] = useState<FlirPalette>(() =>
+  const [selectedMode, setSelectedMode] = useState<SensorChannelMode>(() =>
     eo.channel === 'ir' ? 'whot' : 'tv'
   );
   const [prevEoChannel, setPrevEoChannel] = useState(eo.channel);
@@ -161,10 +164,10 @@ export function EoPanel({
   // Sync external hotkey [T] channel toggles cleanly without blocking instant local switching while paused
   if (eo.channel !== prevEoChannel) {
     setPrevEoChannel(eo.channel);
-    if (eo.channel === 'tv' && selectedPalette !== 'tv') {
-      setSelectedPalette('tv');
-    } else if (eo.channel === 'ir' && selectedPalette === 'tv') {
-      setSelectedPalette('whot');
+    if (eo.channel === 'tv' && selectedMode !== 'tv' && selectedMode !== 'sigint') {
+      setSelectedMode('tv');
+    } else if (eo.channel === 'ir' && selectedMode === 'tv') {
+      setSelectedMode('whot');
     }
   }
 
@@ -172,9 +175,16 @@ export function EoPanel({
   const isSlewing = eo.state === 'slewing';
   const isTracking = isLocked || selectedTrackId !== null;
   const isNight = timeOfDay === 'night';
-  const activePalette: FlirPalette = selectedPalette;
-  const isTv = activePalette === 'tv';
+  const isSigint = selectedMode === 'sigint';
+  const activePalette: FlirPalette = isSigint ? 'whot' : selectedMode;
+  const isTv = !isSigint && activePalette === 'tv';
   const isNightTv = isTv && isNight;
+  const hasAnalogDownlink = Boolean(
+    track &&
+      track.state !== 'dropped' &&
+      track.rfStatus !== 'silent' &&
+      (track.rfSignature === 'wideband_video' || track.rfSignature === 'long_range_link')
+  );
 
   useEffect(() => {
     if (!isPipOpen) return;
@@ -185,15 +195,15 @@ export function EoPanel({
     return () => window.removeEventListener('keydown', onKey);
   }, [isPipOpen]);
 
-  const selectSensorMode = (mode: FlirPalette) => {
-    const wasTv = activePalette === 'tv';
+  const selectSensorMode = (mode: SensorChannelMode) => {
+    const wasTv = selectedMode === 'tv';
     const nextIsTv = mode === 'tv';
-    setSelectedPalette(mode);
-    if (!nextIsTv) {
+    setSelectedMode(mode);
+    if (mode !== 'tv' && mode !== 'sigint') {
       setNucCount((c) => c + 1);
     }
     // Keep simulation worker EO channel synced when switching between TV and thermal IR
-    if (wasTv !== nextIsTv && (eo.channel === 'tv') !== nextIsTv) {
+    if (mode !== 'sigint' && wasTv !== nextIsTv && (eo.channel === 'tv') !== nextIsTv) {
       onToggleChannel();
     }
   };
@@ -659,7 +669,9 @@ export function EoPanel({
             }`}
             style={{ backgroundColor: !isLocked && !isSlewing ? '#8c8275' : undefined }}
           />
-          <span className="mil-kicker">// {!isTv ? 'FLIR THERMAL IR' : 'DAYLIGHT TV'}</span>
+          <span className="mil-kicker">
+            // {isSigint ? 'SIGINT 5.8G RX' : !isTv ? 'FLIR THERMAL IR' : 'DAYLIGHT TV'}
+          </span>
           <span className="mil-title">EO/IR TARGETING POD</span>
         </div>
 
@@ -713,9 +725,18 @@ export function EoPanel({
               type="button"
               onClick={() => selectSensorMode(m.id)}
               title={m.title}
-              className={`flir-chip-btn ${activePalette === m.id ? 'is-active' : ''}`}
+              className={`flir-chip-btn ${
+                selectedMode === m.id
+                  ? m.id === 'sigint'
+                    ? 'is-sigint-active'
+                    : 'is-active'
+                  : m.id === 'sigint' && hasAnalogDownlink
+                  ? 'has-sigint-carrier'
+                  : ''
+              }`}
             >
               {m.label}
+              {m.id === 'sigint' && hasAnalogDownlink && <span className="flir-sigint-dot" />}
             </button>
           ))}
         </div>
@@ -734,21 +755,34 @@ export function EoPanel({
         </div>
       </div>
 
-      {/* Main Optical Viewport (60fps 3D Radiometric Canvas + Crisp MTS-B HUD) */}
+      {/* Main Optical / SIGINT Viewport (60fps 3D Radiometric EO/IR or Live 5.8GHz FPV Intercept) */}
       <div className="flir-viewport flir-bezel" style={{ height: '164px' }}>
-        <FlirOpticsCanvas
-          eo={eo}
-          track={track}
-          airframe={effectiveHint}
-          palette={activePalette}
-          zoom={zoom}
-          timeOfDay={timeOfDay}
-          weather={weather}
-          nucTriggerCount={nucCount}
-          laserActive={laserActive}
-          activeEffector={activeEffector}
-        />
-        {renderTargetingHud(340, 164)}
+        {isSigint ? (
+          <SigintFeedCanvas
+            eo={eo}
+            track={track}
+            airframe={effectiveHint}
+            timeOfDay={timeOfDay}
+            weather={weather}
+            activeEffector={activeEffector}
+          />
+        ) : (
+          <>
+            <FlirOpticsCanvas
+              eo={eo}
+              track={track}
+              airframe={effectiveHint}
+              palette={activePalette}
+              zoom={zoom}
+              timeOfDay={timeOfDay}
+              weather={weather}
+              nucTriggerCount={nucCount}
+              laserActive={laserActive}
+              activeEffector={activeEffector}
+            />
+            {renderTargetingHud(340, 164)}
+          </>
+        )}
       </div>
 
       {/* Live Micro-Doppler Blade/Wingbeat Modulation CRT Oscilloscope Strip */}
@@ -916,10 +950,19 @@ export function EoPanel({
                       key={m.id}
                       type="button"
                       onClick={() => selectSensorMode(m.id)}
-                      className={`flir-chip-btn ${activePalette === m.id ? 'is-active' : ''}`}
+                      className={`flir-chip-btn ${
+                        selectedMode === m.id
+                          ? m.id === 'sigint'
+                            ? 'is-sigint-active'
+                            : 'is-active'
+                          : m.id === 'sigint' && hasAnalogDownlink
+                          ? 'has-sigint-carrier'
+                          : ''
+                      }`}
                       style={{ padding: '4px 7px', fontSize: '9px' }}
                     >
                       {m.label}
+                      {m.id === 'sigint' && hasAnalogDownlink && <span className="flir-sigint-dot" />}
                     </button>
                   ))}
                 </div>
@@ -973,20 +1016,34 @@ export function EoPanel({
                 border: 'none',
               }}
             >
-              <FlirOpticsCanvas
-                eo={eo}
-                track={track}
-                airframe={effectiveHint}
-                palette={activePalette}
-                zoom={zoom}
-                timeOfDay={timeOfDay}
-                weather={weather}
-                nucTriggerCount={nucCount}
-                laserActive={laserActive}
-                activeEffector={activeEffector}
-                isExpanded
-              />
-              {renderTargetingHud(820, 452, true)}
+              {isSigint ? (
+                <SigintFeedCanvas
+                  eo={eo}
+                  track={track}
+                  airframe={effectiveHint}
+                  timeOfDay={timeOfDay}
+                  weather={weather}
+                  activeEffector={activeEffector}
+                  isExpanded
+                />
+              ) : (
+                <>
+                  <FlirOpticsCanvas
+                    eo={eo}
+                    track={track}
+                    airframe={effectiveHint}
+                    palette={activePalette}
+                    zoom={zoom}
+                    timeOfDay={timeOfDay}
+                    weather={weather}
+                    nucTriggerCount={nucCount}
+                    laserActive={laserActive}
+                    activeEffector={activeEffector}
+                    isExpanded
+                  />
+                  {renderTargetingHud(820, 452, true)}
+                </>
+              )}
             </div>
             <div style={{ padding: '0 8px 8px 8px', background: '#0d1217', borderRadius: '0 0 11px 11px' }}>
               <MicroDopplerStrip
