@@ -3,6 +3,7 @@ import { DebriefScreen } from '../console/DebriefScreen.js';
 import { EffectorPanel } from '../console/EffectorPanel.js';
 import { EoPanel, ZoomLevel } from '../console/EoPanel.js';
 import { EventFeed } from '../console/EventFeed.js';
+import { SdrWaterfallPanel } from '../console/SdrWaterfallPanel.js';
 import { useHotkeys } from '../console/hotkeys.js';
 import { MissionSetup } from '../console/MissionSetup.js';
 import { RadarScope } from '../console/RadarScope.js';
@@ -58,16 +59,22 @@ export function ConsolePage(): React.JSX.Element {
 
   const eoTargetTrackId = view?.eo.lockedTrackId ?? selectedTrackId;
   let activeEoEffector: 'gun' | 'jammer' | null = null;
-  if (eoTargetTrackId !== null) {
+  let isAnyJammerActive = effectors.jammer.busyUntilTick > currentTick;
+  {
     const recentCutoff = Math.max(0, currentTick - 45);
     for (let i = events.length - 1; i >= 0; i--) {
       const ev = events[i];
       if (!ev || ev.tick < recentCutoff) break;
-      if (ev.type === 'ENGAGEMENT_STARTED' && Number(ev.payload?.trackId) === eoTargetTrackId) {
+      if (ev.type === 'ENGAGEMENT_STARTED') {
         const eff = ev.payload?.effector;
-        if (eff === 'gun' || eff === 'jammer') {
+        if (eff === 'jammer') isAnyJammerActive = true;
+        if (
+          eoTargetTrackId !== null &&
+          activeEoEffector === null &&
+          Number(ev.payload?.trackId) === eoTargetTrackId &&
+          (eff === 'gun' || eff === 'jammer')
+        ) {
           activeEoEffector = eff;
-          break;
         }
       }
     }
@@ -207,6 +214,13 @@ export function ConsolePage(): React.JSX.Element {
               onLock={lockEoTrack}
               onRelease={releaseEo}
               onToggleChannel={toggleEoChannel}
+            />
+
+            <SdrWaterfallPanel
+              view={view}
+              selectedTrack={selectedTrack}
+              activeJammer={isAnyJammerActive}
+              onEngageJammer={(trackId) => engageTrack(trackId, 'jammer')}
             />
 
             <EffectorPanel effectors={effectors} currentTick={currentTick} />
