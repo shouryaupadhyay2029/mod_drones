@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { AdaptiveSession, deriveSkillStates, generateScenario, recommendNext, Tier } from '../../sim/index.js';
 import { createLocalId, ensureGuestProfile, listSessions, listTrainees, listUnits, saveTrainee, saveUnit, TraineeRecord, UnitRecord } from '../storage/db.js';
 import { DroneHeroSection } from '../components/DroneHeroSection.js';
+import { RocksAsciiBackground } from '../components/RocksAsciiBackground.js';
 import { VajraAboutSection } from '../components/VajraAboutSection.js';
 import '../styles/about.css';
 import { TextRoll } from '../components/TextRoll.js';
@@ -286,7 +287,12 @@ export function MissionSetup({ onStart }: MissionSetupProps): React.JSX.Element 
 
   return (
     <div ref={scrollRootRef} style={styles.container} data-scroll-root="" tabIndex={0}>
-      <div data-lenis-content="">
+      {/* 0. Fixed Warm-Cream 21st.dev "rocks" ASCII Background Layer */}
+      <div style={styles.rocksBgLayer} aria-hidden="true">
+        <RocksAsciiBackground />
+      </div>
+
+      <div data-lenis-content="" style={{ position: 'relative', zIndex: 2 }}>
       {/* 1. Viewport-Sticky Companion 3D ASCII Drone Layer */}
       <div className="hero-drone-layer" style={styles.stickyDroneLayer} aria-hidden="true">
         <DroneHeroSection />
@@ -589,6 +595,16 @@ const styles: Record<string, React.CSSProperties> = {
     minHeight: 0,
     position: 'relative',
     outline: 'none',
+  },
+  rocksBgLayer: {
+    position: 'fixed',
+    top: '68px',
+    left: 0,
+    width: '100vw',
+    height: 'calc(100vh - 68px)',
+    pointerEvents: 'none',
+    zIndex: 0,
+    overflow: 'hidden',
   },
   stickyDroneLayer: {
     position: 'fixed',

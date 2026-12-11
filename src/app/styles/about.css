@@ -19,13 +19,9 @@
   font-family: -apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', Roboto, sans-serif;
 }
 
-/* Paper texture supplied for the opening hero viewport. */
+/* Transparent hero stage so the live warm-cream 21st.dev "rocks" ASCII background shines cleanly beneath the 3D drone. */
 .mission-hero-backdrop {
-  background-color: #e8e2d6;
-  background-image: url('../../../bg.webp');
-  background-position: center;
-  background-repeat: no-repeat;
-  background-size: cover;
+  background-color: transparent;
 }
 
 .vj-about em {
