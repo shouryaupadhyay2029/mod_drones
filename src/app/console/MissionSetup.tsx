@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { createPortal } from 'react-dom';
-import { AdaptiveSession, deriveSkillStates, generateScenario, recommendNext, Tier } from '../../sim/index.js';
+import { generateScenario, Tier } from '../../sim/index.js';
 import { createLocalId, ensureGuestProfile, listSessions, listTrainees, listUnits, saveTrainee, saveUnit, TraineeRecord, UnitRecord } from '../storage/db.js';
 import { DroneHeroSection } from '../components/DroneHeroSection.js';
 import { RocksAsciiBackground } from '../components/RocksAsciiBackground.js';
@@ -112,17 +112,6 @@ export function MissionSetup({ onStart }: MissionSetupProps): React.JSX.Element 
     () => sessions.filter((session) => !session.isFork && session.traineeId === selectedTraineeId),
     [sessions, selectedTraineeId]
   );
-  const recommendation = useMemo(() => {
-    const adaptiveSessions = [...traineeSessions].reverse() as AdaptiveSession[];
-    const skillStates = deriveSkillStates(adaptiveSessions);
-    const history = adaptiveSessions.map((session) => ({
-      total: session.summary.total,
-      assetHit: session.summary.assetHit,
-      tier: session.tier,
-      fingerprint: session.fingerprint,
-    }));
-    return recommendNext(skillStates, history);
-  }, [traineeSessions]);
 
   const avoidedFingerprints = useMemo(
     () => traineeSessions.filter((session) => session.fingerprint).slice(0, 20).map((session) => session.fingerprint!),
@@ -161,15 +150,6 @@ export function MissionSetup({ onStart }: MissionSetupProps): React.JSX.Element 
       setTrainees((current) => current.map((item) => item.id === updated.id ? updated : item));
       void saveTrainee(updated).then(() => window.dispatchEvent(new Event('vajra:data-changed')));
     }
-  };
-
-  const startRecommended = () => {
-    const clean = seedInput.trim() || 's1';
-    onStart(clean, `proc:v1:${recommendation.tier}:${recommendation.focus}`, {
-      traineeId: selectedTraineeId,
-      unitId: selectedUnitId,
-      avoidFingerprints: avoidedFingerprints,
-    });
   };
 
   const procPreview = useMemo(() => {
@@ -495,12 +475,6 @@ export function MissionSetup({ onStart }: MissionSetupProps): React.JSX.Element 
             <button type="button" onClick={() => void createUnit()} disabled={!newUnitName.trim()}>ADD UNIT</button>
           </div>
           {profileMessage && <p className="training-inline-status" aria-live="polite">{profileMessage}</p>}
-        </section>
-
-        <section className="recommended-next-card" aria-label="Recommended next training mission">
-          <div className="training-panel-heading"><div><span>ADAPTIVE SELECTION</span><h3>Recommended next</h3></div><strong>{recommendation.tier.toUpperCase()} / {recommendation.focus.toUpperCase()}</strong></div>
-          <ul>{recommendation.rationale.map((line, index) => <li key={index}>{line}</li>)}</ul>
-          <button type="button" onClick={startRecommended}>START RECOMMENDED SESSION ↗</button>
         </section>
 
         <form onSubmit={handleStart} style={styles.form}>
