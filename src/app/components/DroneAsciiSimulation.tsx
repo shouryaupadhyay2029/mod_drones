@@ -182,7 +182,7 @@ function generateDroneModel(): Point3D[] {
   };
 
   // 1. Stealth-Chamfered Hexagonal Carbon Fuselage (tapered aerodynamic prow & tail)
-  for (let z = -0.68; z <= 0.66; z += 0.022) {
+  for (let z = -0.68; z <= 0.66; z += 0.032) {
     // Taper width aggressively toward front sensor nose and rear exhaust tail
     const halfWidth =
       z > 0.22
@@ -191,7 +191,7 @@ function generateDroneModel(): Point3D[] {
         ? Math.max(0.16, 0.42 - (-0.24 - z) * 0.58)
         : 0.42;
 
-    for (let x = -halfWidth; x <= halfWidth; x += 0.022) {
+    for (let x = -halfWidth; x <= halfWidth; x += 0.032) {
       const edgeNorm = Math.abs(x) / Math.max(0.08, halfWidth);
       // Faceted stealth crown slope
       const deckY = 0.095 + (1 - edgeNorm * edgeNorm) * 0.065 * (z > -0.35 && z < 0.38 ? 1 : 0.45);
@@ -207,7 +207,7 @@ function generateDroneModel(): Point3D[] {
 
       // Sculpted armored side chines (faceted chine walls catch razor-sharp specular highlights!)
       if (edgeNorm > 0.84 || z > 0.61 || z < -0.63) {
-        for (let y = bellyY; y <= deckY; y += 0.026) {
+        for (let y = bellyY; y <= deckY; y += 0.038) {
           addPt(x, y, z, x * 2.2, y * 0.6, z * 1.4, 'body');
         }
       }
@@ -215,9 +215,9 @@ function generateDroneModel(): Point3D[] {
   }
 
   // 2. Dorsal Tactical Avionics Canopy Spine & Satellite GNSS Puck
-  for (let z = -0.36; z <= 0.28; z += 0.022) {
+  for (let z = -0.36; z <= 0.28; z += 0.032) {
     const w = 0.22 * (1 - Math.abs(z + 0.04) * 0.55);
-    for (let x = -w; x <= w; x += 0.022) {
+    for (let x = -w; x <= w; x += 0.032) {
       const arch = Math.sqrt(Math.max(0, 1 - (x * x) / Math.max(0.005, w * w)));
       const yTop = 0.145 + arch * 0.105 * (1 - Math.max(0, z - 0.1) * 1.4);
       addPt(x, yTop, z, x * 1.4, 0.9, z * 0.5, 'body');
@@ -307,7 +307,7 @@ function generateDroneModel(): Point3D[] {
     const perpZ = cosA;
 
     // Tapered dihedral carbon truss arm (slight upward sweep toward motor pod!)
-    for (let r = 0.28; r <= armLength; r += 0.02) {
+    for (let r = 0.28; r <= armLength; r += 0.034) {
       const t = (r - 0.28) / (armLength - 0.28);
       const yArm = 0.01 + t * 0.06;
       const halfThick = 0.055 * (1 - t * 0.35);
@@ -322,8 +322,8 @@ function generateDroneModel(): Point3D[] {
     const mBaseY = 0.07;
 
     // Ribbed Brushless Motor Stator Bell (terracotta copper-coil core accent!)
-    for (let my = mBaseY - 0.11; my <= mBaseY + 0.10; my += 0.024) {
-      for (let theta = 0; theta < Math.PI * 2; theta += 0.22) {
+    for (let my = mBaseY - 0.11; my <= mBaseY + 0.10; my += 0.034) {
+      for (let theta = 0; theta < Math.PI * 2; theta += 0.28) {
         const mr = 0.145;
         const cx = mr * Math.cos(theta);
         const cz = mr * Math.sin(theta);
@@ -331,22 +331,18 @@ function generateDroneModel(): Point3D[] {
       }
     }
     // Motor Hub Top Cap & Spinner Cone
-    for (let r = 0.02; r <= 0.14; r += 0.025) {
-      for (let theta = 0; theta < Math.PI * 2; theta += 0.3) {
+    for (let r = 0.03; r <= 0.14; r += 0.035) {
+      for (let theta = 0; theta < Math.PI * 2; theta += 0.38) {
         addPt(mx + r * Math.cos(theta), mBaseY + 0.115, mz + r * Math.sin(theta), 0, 1, 0, 'motor');
       }
     }
 
-    // Ultra-Smooth 360-Degree Aerodynamic Ducted Rotor Shroud (dense 0.026 rad step = razor-clean continuous rings!)
-    for (let theta = 0; theta < Math.PI * 2; theta += 0.026) {
+    // Smooth 360-Degree Aerodynamic Ducted Rotor Shroud (lightweight & continuous)
+    for (let theta = 0; theta < Math.PI * 2; theta += 0.04) {
       const gx = Math.cos(theta);
       const gz = Math.sin(theta);
-      // Upper beveled shroud intake lip
       addPt(mx + guardRadius * gx, mBaseY + 0.085, mz + guardRadius * gz, gx * 0.7, 0.72, gz * 0.7, 'shroud');
-      // Outer cylindrical shroud wall (upper-mid + lower-mid for solid 3D ring thickness)
-      addPt(mx + (guardRadius + 0.028) * gx, mBaseY + 0.03, mz + (guardRadius + 0.028) * gz, gx, 0.15, gz, 'shroud');
-      addPt(mx + (guardRadius + 0.028) * gx, mBaseY - 0.03, mz + (guardRadius + 0.028) * gz, gx, -0.15, gz, 'shroud');
-      // Lower exhaust shroud lip
+      addPt(mx + (guardRadius + 0.028) * gx, mBaseY, mz + (guardRadius + 0.028) * gz, gx, 0, gz, 'shroud');
       addPt(mx + guardRadius * gx, mBaseY - 0.075, mz + guardRadius * gz, gx * 0.7, -0.72, gz * 0.7, 'shroud');
     }
 
@@ -584,6 +580,10 @@ export function DroneAsciiSimulation({
     };
 
     const render = (now: number) => {
+      if (typeof document !== 'undefined' && document.hidden) {
+        animId = requestAnimationFrame(render);
+        return;
+      }
       const currentTime = typeof now === 'number' && now > 0 ? now : performance.now();
       if (assemblyStartTimeRef.current === null) {
         assemblyStartTimeRef.current = currentTime;
@@ -935,9 +935,9 @@ export function DroneAsciiSimulation({
         });
       }
 
-      // 3. Draw High-DPI Multi-Tone ASCII onto Canvas2D (Razor-Sharp, Zero React Reconciliation!)
+      // 3. Draw Lightweight Zero-Shadow, Zero-Allocation Multi-Tone ASCII onto Canvas2D
       if (cvs) {
-        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
         const targetW = Math.round(cssW * dpr);
         const targetH = Math.round(cssH * dpr);
         if (cvs.width !== targetW || cvs.height !== targetH) {
@@ -952,27 +952,7 @@ export function DroneAsciiSimulation({
           ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
           ctx.clearRect(0, 0, cssW, cssH);
 
-          // Soft 3D Ground Hover Shadow beneath the drone (gives unmistakable airborne depth over cream rocks!)
-          if (footerEnter < 0.7 && globalProgress > 0.45) {
-            const shAlpha = (1 - footerEnter) * Math.min(1, (globalProgress - 0.45) * 1.8) * 0.14;
-            const shGrad = ctx.createRadialGradient(
-              cssW * 0.5,
-              cssH * 0.76,
-              cssW * 0.04,
-              cssW * 0.5,
-              cssH * 0.76,
-              cssW * 0.34,
-            );
-            shGrad.addColorStop(0, `rgba(30, 26, 20, ${shAlpha.toFixed(3)})`);
-            shGrad.addColorStop(0.55, `rgba(30, 26, 20, ${(shAlpha * 0.42).toFixed(3)})`);
-            shGrad.addColorStop(1, 'rgba(30, 26, 20, 0)');
-            ctx.fillStyle = shGrad;
-            ctx.beginPath();
-            ctx.ellipse(cssW * 0.5, cssH * 0.76, cssW * 0.34, cssH * 0.1, 0, 0, Math.PI * 2);
-            ctx.fill();
-          }
-
-          // Compute live palette (smoothly transitions to luminous tactical orange when escorting into dark footer)
+          // Compute live palette (smoothly transitions to vivid tactical orange in dark footer, zero shadowBlur)
           const lerpCol = (r0: number, g0: number, b0: number, r1: number, g1: number, b1: number, a = 1) => {
             const r = Math.round(r0 + footerEnter * (r1 - r0));
             const g = Math.round(g0 + footerEnter * (g1 - g0));
@@ -986,43 +966,33 @@ export function DroneAsciiSimulation({
             lerpCol(24, 22, 19, 255, 118, 36, 0.97),      // 1: deep charcoal chassis
             lerpCol(6, 6, 5, 255, 102, 20, 1.0),          // 2: pure obsidian stealth carbon
             lerpCol(194, 65, 12, 255, 198, 120, 0.98),    // 3: VAJRA terracotta motor/coil accent
-            lerpCol(8, 145, 178, 56, 189, 248, 1.0),      // 4: luminous EO/IR cyan optical lens glint
+            lerpCol(8, 145, 178, 56, 189, 248, 1.0),      // 4: EO/IR cyan optical lens glint
             lerpCol(54, 50, 44, 255, 140, 64, 0.44),      // 5: swept aerodynamic prop blur wake
             lerpCol(220, 38, 38, 248, 113, 113, 0.45 + strobePulse * 0.55), // 6: port crimson nav strobe
             lerpCol(21, 128, 61, 52, 211, 153, 0.45 + strobePulse * 0.55),  // 7: starboard olive/green nav strobe
           ];
 
-          // Batch glyphs by style bucket for ultra-fast GPU-accelerated Canvas2D text fill
           const fontPx = isTinyMobile ? 6.2 : isMobile ? 6.6 : 7.2;
           ctx.font = `700 ${fontPx}px "Cascadia Code", Consolas, "SF Mono", Menlo, ui-monospace, monospace`;
           ctx.textAlign = 'center';
           ctx.textBaseline = 'middle';
 
-          const bucketRuns: Array<Array<{ ch: string; x: number; y: number }>> = [[], [], [], [], [], [], [], []];
-          for (let r = 0; r < rows; r++) {
-            const py = r * cellH + cellH * 0.5;
-            const rowOff = r * cols;
-            for (let c = 0; c < cols; c++) {
-              const ci = charIdxBuf[rowOff + c]!;
-              if (ci === 0) continue;
-              const sb = styleIdxBuf[rowOff + c]!;
-              bucketRuns[sb]!.push({ ch: ASCII_RAMP[ci]!, x: c * cellW + cellW * 0.5, y: py });
-            }
-          }
-
-          for (let b = 0; b < bucketRuns.length; b++) {
-            const items = bucketRuns[b]!;
-            if (items.length === 0) continue;
-            ctx.fillStyle = paletteStyles[b]!;
-            if (b === 4 || (footerEnter > 0.15 && b <= 3)) {
-              ctx.shadowColor = b === 4 ? 'rgba(6, 182, 212, 0.55)' : `rgba(255, 107, 26, ${(0.55 * footerEnter).toFixed(2)})`;
-              ctx.shadowBlur = b === 4 ? 5 : Math.round(6 * footerEnter);
-            } else {
-              ctx.shadowBlur = 0;
-            }
-            for (let i = 0; i < items.length; i++) {
-              const it = items[i]!;
-              ctx.fillText(it.ch, it.x, it.y);
+          // Zero-allocation bucket pass directly over typed arrays (minimizes fillStyle swaps & GC pauses)
+          for (let b = 0; b < 8; b++) {
+            let styleSet = false;
+            for (let r = 0; r < rows; r++) {
+              const py = r * cellH + cellH * 0.5;
+              const rowOff = r * cols;
+              for (let c = 0; c < cols; c++) {
+                const idx = rowOff + c;
+                const ci = charIdxBuf[idx]!;
+                if (ci === 0 || styleIdxBuf[idx] !== b) continue;
+                if (!styleSet) {
+                  ctx.fillStyle = paletteStyles[b]!;
+                  styleSet = true;
+                }
+                ctx.fillText(ASCII_RAMP[ci]!, c * cellW + cellW * 0.5, py);
+              }
             }
           }
 

@@ -304,13 +304,11 @@ export function RocksAsciiBackground({
     const chars = cfg.customChars.length > 0 ? cfg.customChars : STANDARD_CHARSET;
     const toneLut = buildToneCurveLut(cfg.toneCurve);
 
-    // Precompute reusable subtle film-grain tile (pfx.filmGrain intensity 40)
-    const grainSize = 128;
-    const grainCanvas = document.createElement('canvas');
-    grainCanvas.width = grainSize;
-    grainCanvas.height = grainSize;
-    const gCtx = grainCanvas.getContext('2d');
-    const grainImg = gCtx?.createImageData(grainSize, grainSize);
+    // Offscreen pre-baked static cream backdrop + light + scanlines + vignette + grain (computed ONCE per resize!)
+    const staticBgCanvas = document.createElement('canvas');
+    const staticBgCtx = staticBgCanvas.getContext('2d');
+    const staticOverlayCanvas = document.createElement('canvas');
+    const staticOverlayCtx = staticOverlayCanvas.getContext('2d');
 
     let cols = 0;
     let rows = 0;
@@ -318,14 +316,15 @@ export function RocksAsciiBackground({
     let cssH = 0;
     let dpr = 1;
 
-    // Precomputed per-cell adjusted tone (0..1), edge emphasis (0..1), and coverage mask
-    let cellTone = new Float32Array(0);
-    let cellEdge = new Float32Array(0);
-    let cellCoverage = new Uint8Array(0);
+    // Precomputed compact active cell list (only ~35% of screen has rock glyphs -> zero wasted iterations!)
+    let activeCols = new Uint16Array(0);
+    let activeRows = new Uint16Array(0);
+    let activeBaseVal = new Float32Array(0);
+    let activeCount = 0;
 
     const rebuildGrid = () => {
       const rect = canvas.getBoundingClientRect();
-      dpr = Math.min(window.devicePixelRatio || 1, 2);
+      dpr = Math.min(window.devicePixelRatio || 1, 1.5);
       cssW = Math.max(320, Math.floor(rect.width));
       cssH = Math.max(240, Math.floor(rect.height));
       const targetW = Math.floor(cssW * dpr);
@@ -336,23 +335,105 @@ export function RocksAsciiBackground({
         canvas.height = targetH;
       }
 
+      // Bake static cream base + upper-left point light once per resize
+      staticBgCanvas.width = targetW;
+      staticBgCanvas.height = targetH;
+      if (staticBgCtx) {
+        staticBgCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        staticBgCtx.fillStyle = '#ded7ca';
+        staticBgCtx.fillRect(0, 0, cssW, cssH);
+        const paperGrad = staticBgCtx.createLinearGradient(0, 0, 0, cssH);
+        paperGrad.addColorStop(0, 'rgba(235, 229, 217, 0.65)');
+        paperGrad.addColorStop(0.58, 'rgba(222, 215, 202, 0.35)');
+        paperGrad.addColorStop(1, 'rgba(206, 198, 183, 0.55)');
+        staticBgCtx.fillStyle = paperGrad;
+        staticBgCtx.fillRect(0, 0, cssW, cssH);
+
+        if (cfg.lights.enabled) {
+          const maxDim = Math.max(cssW, cssH);
+          for (const pt of cfg.lights.points) {
+            const lx = pt.x * cssW;
+            const ly = pt.y * cssH;
+            const lr = (pt.radius / 100) * maxDim;
+            const alpha = (pt.intensity / 100) * 0.48;
+            const lGrad = staticBgCtx.createRadialGradient(lx, ly, 0, lx, ly, lr);
+            lGrad.addColorStop(0, `rgba(255, 251, 240, ${alpha.toFixed(3)})`);
+            lGrad.addColorStop(0.5, `rgba(247, 241, 226, ${(alpha * 0.42).toFixed(3)})`);
+            lGrad.addColorStop(1, 'rgba(247, 241, 226, 0)');
+            staticBgCtx.fillStyle = lGrad;
+            staticBgCtx.fillRect(0, 0, cssW, cssH);
+          }
+        }
+      }
+
+      // Bake static scanlines + paper film grain + warm vignette once per resize!
+      staticOverlayCanvas.width = targetW;
+      staticOverlayCanvas.height = targetH;
+      if (staticOverlayCtx) {
+        staticOverlayCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        staticOverlayCtx.clearRect(0, 0, cssW, cssH);
+        if (cfg.pfx.scanLines.enabled && cfg.pfx.scanLines.intensity > 0) {
+          const slAlpha = (cfg.pfx.scanLines.intensity / 100) * 0.085;
+          staticOverlayCtx.fillStyle = `rgba(38, 33, 27, ${slAlpha.toFixed(3)})`;
+          for (let y = 0; y < cssH; y += 3) {
+            staticOverlayCtx.fillRect(0, y, cssW, 1);
+          }
+        }
+        if (cfg.pfx.filmGrain.enabled && cfg.pfx.filmGrain.intensity > 0) {
+          const grainSize = 128;
+          const gc = document.createElement('canvas');
+          gc.width = grainSize;
+          gc.height = grainSize;
+          const gctx = gc.getContext('2d');
+          if (gctx) {
+            const gImg = gctx.createImageData(grainSize, grainSize);
+            const gd = gImg.data;
+            const gStrength = Math.round((cfg.pfx.filmGrain.intensity / 100) * 24);
+            let gs = 992713;
+            for (let i = 0; i < gd.length; i += 4) {
+              gs = (Math.imul(gs, 1664525) + 1013904223) >>> 0;
+              const v = (gs >>> 24) & 0xff;
+              gd[i] = Math.min(255, v + 6);
+              gd[i + 1] = v;
+              gd[i + 2] = Math.max(0, v - 10);
+              gd[i + 3] = gStrength;
+            }
+            gctx.putImageData(gImg, 0, 0);
+            const pat = staticOverlayCtx.createPattern(gc, 'repeat');
+            if (pat) {
+              staticOverlayCtx.fillStyle = pat;
+              staticOverlayCtx.fillRect(0, 0, cssW, cssH);
+            }
+          }
+        }
+        if (cfg.pfx.vignette.enabled && cfg.pfx.vignette.intensity > 0) {
+          const vigAlpha = (cfg.pfx.vignette.intensity / 100) * 0.34;
+          const vGrad = staticOverlayCtx.createRadialGradient(
+            cssW * 0.5,
+            cssH * 0.48,
+            Math.min(cssW, cssH) * 0.32,
+            cssW * 0.5,
+            cssH * 0.5,
+            Math.max(cssW, cssH) * 0.72,
+          );
+          vGrad.addColorStop(0, 'rgba(54, 47, 38, 0)');
+          vGrad.addColorStop(1, `rgba(54, 47, 38, ${vigAlpha.toFixed(3)})`);
+          staticOverlayCtx.fillStyle = vGrad;
+          staticOverlayCtx.fillRect(0, 0, cssW, cssH);
+        }
+      }
+
       cols = Math.ceil(cssW / cfg.cellSize);
       rows = Math.ceil(cssH / cfg.cellSize);
       const total = cols * rows;
 
       const rawLum = buildRocksSourceField(cols, rows);
-      cellTone = new Float32Array(total);
-      cellEdge = new Float32Array(total);
-      cellCoverage = new Uint8Array(total);
-
-      // Recipe color adjustments: brightness (+17), contrast (-87), toneCurve, invert (true)
-      const brightShift = cfg.brightness / 100; // +0.17
-      // Soft contrast factor matching Canvas/CSS contrast(-87%) -> gentle editorial tonal compression
+      const brightShift = cfg.brightness / 100;
       const contrastFactor = Math.max(0.18, 1 + cfg.contrast / 115);
-      const edgeWeight = cfg.edgeEmphasis / 100; // 1.0
-      const covProb = cfg.coverage / 100; // 0.95
+      const edgeWeight = cfg.edgeEmphasis / 100;
+      const covProb = cfg.coverage / 100;
+      const densityScale = cfg.density / 100;
 
-      // First pass: brightness, contrast, toneCurve
       const adjusted = new Float32Array(total);
       for (let i = 0; i < total; i++) {
         let v = rawLum[i]!;
@@ -362,16 +443,19 @@ export function RocksAsciiBackground({
         adjusted[i] = v;
       }
 
-      // Second pass: Sobel edge magnitude (edgeEmphasis: 100) + invert (true) + coverage (95%)
+      const tmpCols: number[] = [];
+      const tmpRows: number[] = [];
+      const tmpVals: number[] = [];
+
       for (let r = 0; r < rows; r++) {
         for (let c = 0; c < cols; c++) {
+          if (hash2d(c, r, 42) > covProb) continue;
           const idx = r * cols + c;
           const rU = Math.max(0, r - 1);
           const rD = Math.min(rows - 1, r + 1);
           const cL = Math.max(0, c - 1);
           const cR = Math.min(cols - 1, c + 1);
 
-          // Compute Sobel edge on the raw rock relief so edges stay razor-sharp even with low contrast!
           const tl = rawLum[rU * cols + cL]!;
           const tc = rawLum[rU * cols + c]!;
           const tr = rawLum[rU * cols + cR]!;
@@ -385,16 +469,22 @@ export function RocksAsciiBackground({
           const gy = -tl - 2 * tc - tr + bl + 2 * bc + br;
           const edgeMag = clamp01(Math.hypot(gx, gy) * 1.15) * edgeWeight;
 
-          // Combine tone-curved sculpted rock chiaroscuro (keeps sunlit rock planes light & airy!)
-          // with crisp Sobel cliff-edge emphasis (edgeEmphasis: 100) so stone facets pop without solid @ blocks
           const rawInverted = cfg.invert ? 1 - rawLum[idx]! : rawLum[idx]!;
           const curved = cfg.invert ? 1 - adjusted[idx]! : adjusted[idx]!;
-          const sculpted = rawInverted * 0.58 + curved * 0.24;
-          cellTone[idx] = clamp01(sculpted * 0.78 + edgeMag * 0.52);
-          cellEdge[idx] = edgeMag;
-          cellCoverage[idx] = hash2d(c, r, 42) <= covProb ? 1 : 0;
+          const baseTone = clamp01((rawInverted * 0.58 + curved * 0.24) * 0.78 + edgeMag * 0.52);
+          const effective = clamp01((baseTone - (1 - densityScale) * 0.34) * (1.02 + edgeMag * 0.42));
+          if (effective <= 0.05) continue;
+
+          tmpCols.push(c);
+          tmpRows.push(r);
+          tmpVals.push(effective);
         }
       }
+
+      activeCount = tmpCols.length;
+      activeCols = Uint16Array.from(tmpCols);
+      activeRows = Uint16Array.from(tmpRows);
+      activeBaseVal = Float32Array.from(tmpVals);
     };
 
     rebuildGrid();
@@ -406,12 +496,20 @@ export function RocksAsciiBackground({
     let lastDraw = 0;
     let frameTick = 0;
 
-    // VAJRA Warm Stone-Cream Palette (tweak strictly matching #ded7ca theme)
-    // Solid cream base: #ded7ca (bgOpacity 96%)
-    // Glyph ink ramp: soft warm stone (#aba294) -> deep warm graphite (#3f3931)
+    const bucketStyles = [
+      'rgba(92, 84, 72, 0.11)',
+      'rgba(74, 67, 57, 0.17)',
+      'rgba(52, 47, 40, 0.24)',
+      'rgba(34, 30, 25, 0.32)',
+    ];
+
     const render = (now: number) => {
-      // Authentic ~20fps flicker cadence (animSpeed: 100) while keeping CPU light for hero 3D drone
-      const frameInterval = reduceMotion || !cfg.animated ? 1000 : 48;
+      if (typeof document !== 'undefined' && document.hidden) {
+        rafId = window.requestAnimationFrame(render);
+        return;
+      }
+      // Ultra-light ~12fps subtle terminal flicker cadence (keeps CPU usage near 0%!)
+      const frameInterval = reduceMotion || !cfg.animated ? 1000 : 85;
       if (lastDraw !== 0 && now - lastDraw < frameInterval) {
         rafId = window.requestAnimationFrame(render);
         return;
@@ -419,161 +517,49 @@ export function RocksAsciiBackground({
       lastDraw = now;
       frameTick++;
 
-      const W = canvas.width;
-      const H = canvas.height;
       ctx.save();
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      // 1. Instant single-blit pre-baked warm cream base + upper-left light
+      ctx.drawImage(staticBgCanvas, 0, 0);
+
+      // 2. Render only active rock ASCII cells with zero per-frame object allocations
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-
-      // 1. Solid Warm Stone-Cream Background (bgMode: "solid", bgOpacity: 96)
-      ctx.fillStyle = '#ded7ca';
-      ctx.fillRect(0, 0, cssW, cssH);
-
-      // Subtle warm editorial paper tone under-layer
-      const paperGrad = ctx.createLinearGradient(0, 0, 0, cssH);
-      paperGrad.addColorStop(0, 'rgba(235, 229, 217, 0.65)');
-      paperGrad.addColorStop(0.58, 'rgba(222, 215, 202, 0.35)');
-      paperGrad.addColorStop(1, 'rgba(206, 198, 183, 0.55)');
-      ctx.fillStyle = paperGrad;
-      ctx.fillRect(0, 0, cssW, cssH);
-
-      // 2. Render ASCII "rocks" character grid (cellSize: 8, density: 34, coverage: 95, animStyle: "flicker")
       const cell = cfg.cellSize;
-      const densityScale = cfg.density / 100; // 0.34
       const animAmt =
         cfg.animated && !reduceMotion && cfg.animIntensity.enabled
           ? cfg.animIntensity.intensity / 100
-          : 0; // 0.23
+          : 0;
       const maxCharIdx = chars.length - 1;
 
       ctx.font = `600 ${cell + 0.5}px ui-monospace, 'SF Mono', Menlo, Consolas, monospace`;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.globalCompositeOperation = cfg.styleBlend;
 
-      // Batch ink into 4 discrete warm-graphite tonal buckets for ultra-fast Canvas2D text rendering
-      const buckets: Array<Array<{ ch: string; x: number; y: number }>> = [[], [], [], []];
-
-      for (let r = 0; r < rows; r++) {
-        const py = r * cell + cell * 0.5;
-        for (let c = 0; c < cols; c++) {
-          const idx = r * cols + c;
-          if (!cellCoverage[idx]) continue;
-
-          const baseTone = cellTone[idx]!;
-          const edge = cellEdge[idx]!;
-
-          // Density threshold (34%): sunlit faces render delicate `. : - =`, shadowed crevices & edges render `* # % @`
-          const effective = clamp01((baseTone - (1 - densityScale) * 0.34) * (1.02 + edge * 0.42));
-          if (effective <= 0.05) continue;
-
-          // Authentic 21st.dev "flicker" animation (animIntensity: 23, animSpeed: 100)
-          let flickerDelta = 0;
+      for (let b = 0; b < 4; b++) {
+        ctx.fillStyle = bucketStyles[b]!;
+        for (let i = 0; i < activeCount; i++) {
+          const base = activeBaseVal[i]!;
+          let finalVal = base;
           if (animAmt > 0) {
-            const h = hash2d(c, r, frameTick);
-            if (h < 0.14) {
-              flickerDelta = (hash2d(c + 19, r + 31, frameTick) - 0.5) * animAmt * 1.15;
+            const c = activeCols[i]!;
+            const r = activeRows[i]!;
+            if (hash2d(c, r, frameTick) < 0.14) {
+              finalVal = clamp01(base + (hash2d(c + 19, r + 31, frameTick) - 0.5) * animAmt * 1.15);
             }
           }
-
-          const finalVal = clamp01(effective + flickerDelta);
+          const bucketIdx = Math.min(3, Math.floor(finalVal * 3.99));
+          if (bucketIdx !== b) continue;
           const charIdx = Math.max(1, Math.min(maxCharIdx, Math.round(finalVal * maxCharIdx)));
           const ch = chars[charIdx]!;
           if (ch === ' ') continue;
-
-          const bucketIdx = Math.min(3, Math.floor(finalVal * 3.99));
-          buckets[bucketIdx]!.push({ ch, x: c * cell + cell * 0.5, y: py });
+          ctx.fillText(ch, activeCols[i]! * cell + cell * 0.5, activeRows[i]! * cell + cell * 0.5);
         }
       }
 
-      // Whisper-calibrated warm graphite ink on VAJRA's #ded7ca stone-cream surface:
-      // keeps rock cliffs crisp & sculptural while hero 3D ASCII drone & manifesto text remain effortlessly dominant!
-      const bucketStyles = [
-        'rgba(92, 84, 72, 0.11)',
-        'rgba(74, 67, 57, 0.17)',
-        'rgba(52, 47, 40, 0.24)',
-        'rgba(34, 30, 25, 0.32)',
-      ];
-      for (let b = 0; b < 4; b++) {
-        const list = buckets[b]!;
-        if (list.length === 0) continue;
-        ctx.fillStyle = bucketStyles[b]!;
-        for (let i = 0; i < list.length; i++) {
-          const item = list[i]!;
-          ctx.fillText(item.ch, item.x, item.y);
-        }
-      }
-
-      // 3. Point Light Glow (lights.enabled: true, x: 0.0649, y: 0.0913, radius: 39, intensity: 33)
-      if (cfg.lights.enabled) {
-        const maxDim = Math.max(cssW, cssH);
-        for (const pt of cfg.lights.points) {
-          const lx = pt.x * cssW;
-          const ly = pt.y * cssH;
-          const lr = (pt.radius / 100) * maxDim;
-          const alpha = (pt.intensity / 100) * 0.48;
-          const lGrad = ctx.createRadialGradient(lx, ly, 0, lx, ly, lr);
-          lGrad.addColorStop(0, `rgba(255, 251, 240, ${alpha.toFixed(3)})`);
-          lGrad.addColorStop(0.5, `rgba(247, 241, 226, ${(alpha * 0.42).toFixed(3)})`);
-          lGrad.addColorStop(1, 'rgba(247, 241, 226, 0)');
-          ctx.fillStyle = lGrad;
-          ctx.fillRect(0, 0, cssW, cssH);
-        }
-      }
-
-      // 4. Post-Effects (pfx.scanLines: 25, pfx.vignette: 38, pfx.filmGrain: 40)
-      if (cfg.pfx.scanLines.enabled && cfg.pfx.scanLines.intensity > 0) {
-        const slAlpha = (cfg.pfx.scanLines.intensity / 100) * 0.09;
-        ctx.fillStyle = `rgba(38, 33, 27, ${slAlpha.toFixed(3)})`;
-        for (let y = 0; y < cssH; y += 3) {
-          ctx.fillRect(0, y, cssW, 1);
-        }
-      }
-
-      if (cfg.pfx.filmGrain.enabled && cfg.pfx.filmGrain.intensity > 0 && gCtx && grainImg) {
-        const gData = grainImg.data;
-        const gStrength = Math.round((cfg.pfx.filmGrain.intensity / 100) * 26);
-        let gs = ((frameTick * 1664525 + 1013904223) >>> 0);
-        for (let i = 0; i < gData.length; i += 4) {
-          gs = (Math.imul(gs, 1664525) + 1013904223) >>> 0;
-          const v = (gs >>> 24) & 0xff;
-          // Warm sepia-tinted paper grain matching VAJRA cream
-          gData[i] = Math.min(255, v + 6);
-          gData[i + 1] = v;
-          gData[i + 2] = Math.max(0, v - 10);
-          gData[i + 3] = gStrength;
-        }
-        gCtx.putImageData(grainImg, 0, 0);
-        ctx.save();
-        ctx.globalCompositeOperation = 'multiply';
-        const pattern = ctx.createPattern(grainCanvas, 'repeat');
-        if (pattern) {
-          ctx.fillStyle = pattern;
-          ctx.fillRect(0, 0, cssW, cssH);
-        }
-        ctx.restore();
-      }
-
-      if (cfg.pfx.vignette.enabled && cfg.pfx.vignette.intensity > 0) {
-        const vigAlpha = (cfg.pfx.vignette.intensity / 100) * 0.34;
-        const vGrad = ctx.createRadialGradient(
-          cssW * 0.5,
-          cssH * 0.48,
-          Math.min(cssW, cssH) * 0.32,
-          cssW * 0.5,
-          cssH * 0.5,
-          Math.max(cssW, cssH) * 0.72
-        );
-        vGrad.addColorStop(0, 'rgba(54, 47, 38, 0)');
-        vGrad.addColorStop(1, `rgba(54, 47, 38, ${vigAlpha.toFixed(3)})`);
-        ctx.fillStyle = vGrad;
-        ctx.fillRect(0, 0, cssW, cssH);
-      }
-
+      // 3. Instant single-blit pre-baked scanlines + film grain + warm vignette
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.drawImage(staticOverlayCanvas, 0, 0);
       ctx.restore();
-
-      // Suppress unused W/H lint cleanly
-      void W;
-      void H;
 
       if (cfg.animated && !reduceMotion) {
         rafId = window.requestAnimationFrame(render);
